@@ -5,8 +5,15 @@ import {
   JOB_STAGES,
   JOB_STAGE_STEPS,
   JOB_STAGE_LABELS,
+  getStageModelMeta,
   normalizeJobStage,
 } from '../../utils/jobStages.js';
+import {
+  CUSTOMER_JOB_SELECT,
+  CUSTOMER_SURVEYOR_SELECT,
+  getCustomerOwnerFilter,
+  toCustomerSurveyorDTO,
+} from '../../utils/dto.js';
 
 /**
  * Customer Menu 4: Track My Survey (/customer/track-my-survey)
@@ -22,24 +29,23 @@ export const getSurveyTracking = async (req, res, next) => {
     const parsedJobId = rawJobId ? parseInt(rawJobId, 10) : NaN;
     let job = null;
 
+    const jobSelect = {
+      ...CUSTOMER_JOB_SELECT,
+      surveyor: {
+        select: CUSTOMER_SURVEYOR_SELECT,
+      },
+      terms: { select: { id: true, signed: true, signedAt: true } },
+      invoices: { select: { id: true, status: true, paymentMethod: true, paidAt: true } },
+      quotes: { select: { id: true, status: true, acceptedAt: true } },
+    };
+
     if (!isNaN(parsedJobId) && parsedJobId > 0) {
       job = await prisma.job.findFirst({
         where: {
           id: parsedJobId,
-          OR: [
-            ...(userId ? [{ clientId: userId }] : []),
-            ...(userEmail ? [{ clientEmail: userEmail }] : []),
-          ],
+          ...getCustomerOwnerFilter(req.user),
         },
-        include: {
-          surveyor: {
-            select: { name: true, phone: true, surveyorProfile: true },
-          },
-          terms: true,
-          invoices: true,
-          quotes: true,
-          auditTimeline: { orderBy: { createdAt: 'asc' } },
-        },
+        select: jobSelect,
       });
 
       if (!job) {
@@ -48,26 +54,13 @@ export const getSurveyTracking = async (req, res, next) => {
     } else {
       // If no ID is passed, retrieve user's active/latest job
       job = await prisma.job.findFirst({
-        where: {
-          OR: [
-            ...(userId ? [{ clientId: userId }] : []),
-            ...(userEmail ? [{ clientEmail: userEmail }] : []),
-          ],
-        },
-        include: {
-          surveyor: {
-            select: { name: true, phone: true, surveyorProfile: true },
-          },
-          terms: true,
-          invoices: true,
-          quotes: true,
-          auditTimeline: { orderBy: { createdAt: 'asc' } },
-        },
+        where: getCustomerOwnerFilter(req.user),
+        select: jobSelect,
         orderBy: { createdAt: 'desc' },
       });
     }
 
-    if (!job && userEmail) {
+    if (!job && userEmail && req.user?.status === 'ACTIVE') {
       try {
         const lead = await prisma.lead.findFirst({
           where: { clientEmail: userEmail },
@@ -265,20 +258,39 @@ export const getSurveyTracking = async (req, res, next) => {
       };
     }
 
+    // Query internal stage transition timestamps from AuditLog (never expose raw audit log entries)
+    const stageAuditLogs = await prisma.auditLog.findMany({
+      where: {
+        jobId: job.id,
+        action: { startsWith: 'STAGE_CHANGED_' },
+      },
+      select: { action: true, createdAt: true },
+      orderBy: { createdAt: 'asc' },
+    });
+
+    const stageTimestamps = {};
+    for (const log of stageAuditLogs) {
+      const match = String(log.action).match(/_TO_([A-Z_]+)$/);
+      if (match?.[1]) {
+        stageTimestamps[match[1]] = log.createdAt;
+      }
+    }
+
     const steps = [
-      { step: 1, label: 'Enquiry Received', status: calculatedStep >= 1 ? 'completed' : 'pending', time: job.createdAt },
-      { step: 2, label: 'Quote Issued', status: calculatedStep >= 2 ? 'completed' : 'pending', time: job.createdAt },
-      { step: 3, label: 'Quote Accepted', status: calculatedStep >= 3 ? 'completed' : 'pending', time: acceptedQuote?.acceptedAt },
-      { step: 4, label: 'Terms Signed', status: calculatedStep >= 4 ? 'completed' : 'pending', time: signedTerm?.signedAt },
-      { step: 5, label: 'Payment Confirmed', status: calculatedStep >= 5 ? 'completed' : 'pending', time: paidInvoice?.paidAt },
-      { step: 6, label: 'Inspection Booked', status: calculatedStep >= 6 ? 'completed' : 'pending', time: job.inspectionDate },
-      { step: 7, label: 'Site Inspected', status: calculatedStep >= 7 ? 'completed' : 'pending' },
-      { step: 8, label: 'Report Drafting', status: calculatedStep >= 8 ? 'completed' : 'pending' },
-      { step: 9, label: 'QA Review', status: calculatedStep >= 9 ? (calculatedStep >= 10 ? 'completed' : 'in_progress') : 'pending' },
-      { step: 10, label: 'Report Delivered', status: calculatedStep >= 10 ? 'completed' : 'pending' },
+      { step: 1, stage: 'ENQUIRY', label: 'Enquiry Received', status: calculatedStep >= 1 ? 'completed' : 'pending', time: stageTimestamps.ENQUIRY || job.createdAt },
+      { step: 2, stage: 'QUOTE_ISSUED', label: 'Quote Issued', status: calculatedStep >= 2 ? 'completed' : 'pending', time: stageTimestamps.QUOTE_ISSUED || job.createdAt },
+      { step: 3, stage: 'QUOTE_ACCEPTED', label: 'Quote Accepted', status: calculatedStep >= 3 ? 'completed' : 'pending', time: stageTimestamps.QUOTE_ACCEPTED || acceptedQuote?.acceptedAt || null },
+      { step: 4, stage: 'TERMS_SIGNED', label: 'Terms Signed', status: calculatedStep >= 4 ? 'completed' : 'pending', time: stageTimestamps.TERMS_SIGNED || signedTerm?.signedAt || null },
+      { step: 5, stage: 'PAID', label: 'Payment Confirmed', status: calculatedStep >= 5 ? 'completed' : 'pending', time: stageTimestamps.PAID || paidInvoice?.paidAt || null },
+      { step: 6, stage: 'BOOKED', label: 'Inspection Booked', status: calculatedStep >= 6 ? 'completed' : 'pending', time: stageTimestamps.BOOKED || job.inspectionDate || null },
+      { step: 7, stage: 'INSPECTED', label: 'Site Inspected', status: calculatedStep >= 7 ? 'completed' : 'pending', time: stageTimestamps.INSPECTED || null },
+      { step: 8, stage: 'DRAFTING', label: 'Report Drafting', status: calculatedStep >= 8 ? 'completed' : 'pending', time: stageTimestamps.DRAFTING || null },
+      { step: 9, stage: 'QA_REVIEW', label: 'QA Review', status: calculatedStep >= 9 ? (calculatedStep >= 10 ? 'completed' : 'in_progress') : 'pending', time: stageTimestamps.QA_REVIEW || null },
+      { step: 10, stage: 'COMPLETE', label: 'Report Delivered', status: calculatedStep >= 10 ? 'completed' : 'pending', time: stageTimestamps.COMPLETE || job.qaApprovedAt || null },
     ];
 
     const effectiveProgress = isCompleted ? 100 : calculatedStep * 10;
+    const latestStepObj = [...steps].reverse().find((s) => s.status === 'completed' || s.status === 'in_progress') || steps[0];
 
     return ApiResponse.success(res, {
       jobId: job.id,
@@ -287,16 +299,27 @@ export const getSurveyTracking = async (req, res, next) => {
       property: job.propertyAddress,
       propertyAddress: job.propertyAddress,
       serviceType: job.serviceType,
-      currentStage: isCompleted ? 'COMPLETE' : isQA ? 'QA_REVIEW' : job.stage,
+      currentStage: isCompleted ? 'COMPLETE' : isQA ? 'QA_REVIEW' : currentStage,
       currentStep: calculatedStep,
       paymentStatus: paidInvoice ? 'Paid' : claimedInvoice ? 'Claimed (Verification Pending)' : 'Pending',
+      termsStatus: signedTerm ? 'Signed' : 'Pending',
       progressPercentage: `${effectiveProgress}%`,
       progressScore: `${calculatedStep}/10 Steps Completed`,
       steps,
       nextStep,
+      latestUpdate: {
+        stage: latestStepObj.stage,
+        label: latestStepObj.label,
+        timestamp: latestStepObj.time || job.updatedAt,
+      },
+      timescale: {
+        estimatedTurnaroundDays: job.estimatedTurnaroundDays,
+        inspectionDate: job.inspectionDate,
+      },
+      stageModel: getStageModelMeta(),
       inspectionDate: job.inspectionDate,
       inspectionTime: job.inspectionTime,
-      surveyor: job.surveyor,
+      surveyor: toCustomerSurveyorDTO(job.surveyor),
     });
   } catch (error) {
     next(error);

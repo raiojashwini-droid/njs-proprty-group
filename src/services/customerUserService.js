@@ -51,16 +51,18 @@ export const ensureCustomerUser = async ({ email, name, phone }) => {
     }
   }
 
-  // Connect jobs and leads to this customer's user.id
-  try {
-    await prisma.job.updateMany({
-      where: { clientEmail: cleanEmail },
-      data: {
-        clientId: user.id,
-      },
-    });
-  } catch (syncErr) {
-    console.error('[ensureCustomerUser job sync error]:', syncErr.message);
+  // Connect jobs to this customer's user.id ONLY after email verification (status === ACTIVE)
+  if (user && user.status === 'ACTIVE') {
+    try {
+      await prisma.job.updateMany({
+        where: { clientEmail: cleanEmail, clientId: null },
+        data: {
+          clientId: user.id,
+        },
+      });
+    } catch (syncErr) {
+      console.error('[ensureCustomerUser job sync error]:', syncErr.message);
+    }
   }
 
   return user;

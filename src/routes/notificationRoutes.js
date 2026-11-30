@@ -3,6 +3,8 @@ import {
   getNotifications,
   markAsRead,
   markAllAsRead,
+  clearNotifications,
+  restoreNotifications,
   createNotification,
   deleteNotification,
 } from '../controllers/notificationController.js';
@@ -18,6 +20,8 @@ router.get('/', getNotifications);
 
 // PATCH /api/v1/notifications/mark-all-read - Mark all read
 router.patch('/mark-all-read', markAllAsRead);
+router.patch('/clear', clearNotifications);
+router.post('/restore', restoreNotifications);
 
 // PATCH /api/v1/notifications/:id/read - Toggle single read
 router.patch('/:id/read', markAsRead);

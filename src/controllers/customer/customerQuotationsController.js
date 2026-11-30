@@ -2,7 +2,11 @@ import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { sendQuoteAcceptedEmail } from '../../services/emailService.js';
+import { notifyAdmins } from '../../services/adminNotificationService.js';
 import { generateJobReference, generateTermReference, generateInvoiceNumber } from '../../utils/references.js';
+import { CUSTOMER_JOB_SELECT, toCustomerQuoteDTO } from '../../utils/dto.js';
+import { renderTermsFromTemplate } from '../../services/termsTemplateService.js';
+import { logActivity, recordQuoteView } from '../../services/activityService.js';
 
 /**
  * Customer Menu 2: My Quotations (/customer/quotations)
@@ -13,23 +17,50 @@ export const getCustomerQuotations = async (req, res, next) => {
     const userId = req.user?.id;
     const userName = req.user?.name || 'Valued Client';
 
-    // 1. Fetch live quotes from prisma.quote (strictly scoped by clientId or exact clientEmail)
+    // 1. Fetch live quotes from prisma.quote (strictly scoped by job.clientId, or verified ACTIVE email for unlinked leads)
+    const isVerifiedCustomer = req.user?.status === 'ACTIVE' && Boolean(userEmail);
     const quotes = await prisma.quote.findMany({
       where: {
+        deletedAt: null,
         status: { in: ['SENT', 'ACCEPTED'] },
         OR: [
           ...(userId ? [{ job: { clientId: userId } }] : []),
-          ...(userEmail ? [{ job: { clientEmail: userEmail } }] : []),
-          ...(userEmail ? [{ lead: { clientEmail: userEmail } }] : []),
-          ...(userEmail ? [{ inclusions: { contains: `"clientEmail":"${userEmail}"` } }] : []),
+          ...(isVerifiedCustomer ? [{ jobId: null, lead: { clientEmail: userEmail } }] : []),
         ],
       },
       include: {
-        job: true,
-        lead: true,
+        job: { select: CUSTOMER_JOB_SELECT },
+        lead: {
+          select: {
+            id: true,
+            reference: true,
+            clientName: true,
+            clientEmail: true,
+            propertyAddress: true,
+            postcode: true,
+            serviceType: true,
+            propertyType: true,
+            status: true,
+            createdAt: true,
+          },
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    // P50: Record quote view (first/last view) for SENT quotes opened in customer portal
+    for (const q of quotes) {
+      if (q.status === 'SENT') {
+        await recordQuoteView({
+          quoteId: q.id,
+          leadId: q.leadId,
+          jobId: q.jobId,
+          actorType: 'CUSTOMER',
+          actorId: userId || null,
+          source: 'PORTAL',
+        }).catch(() => {});
+      }
+    }
 
     const mappedQuotes = quotes.map((q) => {
       let inclusionsObj = {};
@@ -75,9 +106,9 @@ export const getCustomerQuotations = async (req, res, next) => {
       const totalAmount = hasFee ? (rawTotal || Math.round((baseFee + vatAmount) * 100) / 100) : null;
 
       return {
-        id: q.reference || `QUO-2026-${q.id}`,
+        id: q.id,
         numericId: q.id,
-        reference: q.reference,
+        reference: q.reference || `QUO-2026-${q.id}`,
         jobId: q.job?.reference || (q.jobId ? `JOB-${q.jobId}` : `JOB-2026-${q.id}`),
         property,
         surveyType,
@@ -94,7 +125,7 @@ export const getCustomerQuotations = async (req, res, next) => {
         isAccepted: q.status === 'ACCEPTED',
         date: q.createdAt ? new Date(q.createdAt).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
         validUntil: q.validUntil ? `Valid until ${new Date(q.validUntil).toLocaleDateString('en-GB')}` : hasFee ? '14 Days Remaining' : 'Pending Fee Review',
-        rawQuote: q,
+        rawQuote: toCustomerQuoteDTO(q),
       };
     });
 
@@ -106,47 +137,59 @@ export const getCustomerQuotations = async (req, res, next) => {
 
 export const acceptCustomerQuotation = async (req, res, next) => {
   try {
-    const { id } = req.params;
-    const quoteId = parseInt(id, 10);
+    const rawId = String(req.params.id || '').trim();
     const userEmail = (req.user?.email || '').toLowerCase().trim();
     const userId = req.user?.id;
     const userName = req.user?.name || 'Valued Client';
 
-    // 1. Strict lookup by ID or exact reference
+    // 1. Strict lookup by exact database id OR exact reference only (no fuzzy/prefix-stripping)
     let quote = null;
-    if (!isNaN(quoteId) && quoteId > 0) {
+    if (/^\d+$/.test(rawId)) {
       quote = await prisma.quote.findUnique({
-        where: { id: quoteId },
+        where: { id: parseInt(rawId, 10) },
         include: { job: true, lead: true },
       });
     }
-    if (!quote && id) {
+    if (!quote && rawId) {
       quote = await prisma.quote.findUnique({
-        where: { reference: String(id) },
+        where: { reference: rawId },
         include: { job: true, lead: true },
       });
     }
 
-    if (!quote) {
+    // 2. Ownership check: strict clientId match (or verified ACTIVE email on unlinked lead)
+    // Another customer's quote returns the exact same 404 as a nonexistent quote.
+    const isVerifiedCustomer = req.user?.status === 'ACTIVE' && Boolean(userEmail);
+    const isOwner = Boolean(
+      quote &&
+        !quote.deletedAt &&
+        ((userId && quote.job?.clientId === userId) ||
+          (isVerifiedCustomer && !quote.jobId && quote.lead?.clientEmail?.toLowerCase() === userEmail) ||
+          req.user?.role === 'ADMIN')
+    );
+
+    if (!quote || quote.deletedAt || !isOwner) {
       throw ApiError.notFound('Quotation not found.');
     }
 
-    // 2. Ownership check
-    const isOwner =
-      (userId && (quote.job?.clientId === userId || quote.lead?.clientId === userId)) ||
-      (userEmail && (
-        quote.job?.clientEmail?.toLowerCase() === userEmail ||
-        quote.lead?.clientEmail?.toLowerCase() === userEmail
-      )) ||
-      req.user?.role === 'ADMIN';
-
-    if (!isOwner) {
-      throw ApiError.forbidden('You are not authorized to accept this quotation.');
+    // 3. Status validity & idempotency
+    if (quote.status === 'SUPERSEDED' || quote.status === 'EXPIRED' || quote.status === 'DECLINED') {
+      throw ApiError.badRequest(`This quotation is no longer valid (status: ${quote.status}).`);
     }
 
-    // 3. Status validity
-    if (quote.status === 'SUPERSEDED' || quote.status === 'EXPIRED') {
-      throw ApiError.badRequest(`This quotation is no longer valid (status: ${quote.status}).`);
+    if (quote.status === 'ACCEPTED') {
+      return ApiResponse.success(
+        res,
+        {
+          id: quote.id,
+          quoteId: quote.id,
+          reference: quote.reference,
+          jobId: quote.jobId,
+          status: 'ACCEPTED',
+          alreadyAccepted: true,
+        },
+        'Quotation already accepted.'
+      );
     }
 
     const leadTargetId = quote.leadId || quote.job?.leadId;
@@ -249,8 +292,22 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       const existingInvoice = await tx.invoice.findFirst({ where: { jobId: activeJobId } });
       const isAlreadyPaid = existingInvoice?.status === 'PAID';
 
-      // Ensure Term record exists and reflects the newly accepted quote
+      // Ensure Term record exists and reflects the newly accepted quote (rendered server-side from verbatim client template)
       const existingTerm = await tx.term.findFirst({ where: { jobId: activeJobId } });
+      const renderedTerms = await renderTermsFromTemplate({
+        serviceType,
+        job: {
+          reference: quote.job?.reference || `JOB-2026-${activeJobId}`,
+          clientName,
+          clientEmail: recipientEmail,
+          clientPhone,
+          propertyAddress,
+          postcode,
+          serviceType,
+        },
+        quote,
+      });
+
       if (!existingTerm) {
         await tx.term.create({
           data: {
@@ -258,8 +315,10 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             jobId: activeJobId,
             clientName,
             clientEmail: recipientEmail,
-            documentTitle: `${serviceType} Terms of Engagement`,
-            content: 'RICS Standard Terms of Engagement',
+            documentTitle: renderedTerms.documentTitle,
+            templateId: renderedTerms.templateId,
+            templateVersion: renderedTerms.templateVersion,
+            content: renderedTerms.renderedContent,
             signed: false,
           },
         });
@@ -269,7 +328,10 @@ export const acceptCustomerQuotation = async (req, res, next) => {
           data: {
             clientName,
             clientEmail: recipientEmail,
-            documentTitle: `${serviceType} Terms of Engagement`,
+            documentTitle: renderedTerms.documentTitle,
+            templateId: renderedTerms.templateId,
+            templateVersion: renderedTerms.templateVersion,
+            content: renderedTerms.renderedContent,
             signed: false,
             signedAt: null,
             signatureData: null,
@@ -289,6 +351,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             vatAmount: vatFee,
             total: totalFee,
             status: 'PENDING',
+            requestedAt: new Date(),
           },
         });
       } else if (!isAlreadyPaid) {
@@ -301,6 +364,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             vatAmount: vatFee,
             total: totalFee,
             status: 'PENDING',
+            requestedAt: new Date(),
           },
         });
       }
@@ -350,22 +414,30 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       });
     }
 
-    await prisma.notification.create({
-      data: {
-        role: 'ADMIN',
-        title: `✓ Quote Accepted: ${clientName}`,
-        desc: `Client accepted quotation ${quoteRef} for ${propertyAddress}. Next: send Terms of Engagement.`,
-        type: 'terms',
-        amount: `£${totalAmountStr}`,
-        link: '/admin/quotes',
-      },
-    }).catch(async (err) => {
+    await notifyAdmins('QUOTE_ACCEPTED', {
+      customerName: clientName,
+      jobReference: quote.job?.reference || quoteRef,
+      amount: `£${totalAmountStr}`,
+      summary: `Client accepted quotation ${quoteRef} for ${propertyAddress}. Next: send Terms of Engagement.`,
+      link: '/admin/quotes',
+    }).catch((err) => {
       console.error('[Admin Quote Accepted Notification error]:', err.message);
     });
 
+    await logActivity({
+      jobId: activeJobId,
+      leadId: quote.leadId || null,
+      type: 'QUOTE_ACCEPTED',
+      actorType: 'CUSTOMER',
+      actorId: userId || null,
+      summary: `Customer accepted quotation ${quoteRef}`,
+      dedupeKey: `quote-accepted-${quote.id}`,
+      metadata: { quoteId: quote.id, reference: quoteRef },
+    }).catch(() => {});
+
     return ApiResponse.success(
       res,
-      { quoteId: quote.id, jobId: activeJobId, status: 'ACCEPTED', emailSent, emailError },
+      { id: quote.id, quoteId: quote.id, reference: quote.reference, jobId: activeJobId, status: 'ACCEPTED', emailSent, emailError },
       'Quotation accepted successfully. Please proceed to payment or terms.'
     );
   } catch (error) {

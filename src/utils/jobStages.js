@@ -85,15 +85,33 @@ export function normalizeJobStage(stage) {
 export const ALLOWED_TRANSITIONS = Object.freeze({
   ENQUIRY: ['QUOTE_ISSUED'],
   QUOTE_ISSUED: ['QUOTE_ACCEPTED'],
-  QUOTE_ACCEPTED: ['TERMS_SIGNED', 'PAID'],
-  TERMS_SIGNED: ['PAID', 'BOOKED'],
-  PAID: ['TERMS_SIGNED', 'BOOKED'],
+  QUOTE_ACCEPTED: ['TERMS_SIGNED'],
+  TERMS_SIGNED: ['PAID'],
+  PAID: ['BOOKED'],
   BOOKED: ['INSPECTED', 'BOOKED'], // re-booking / reschedule allowed
   INSPECTED: ['DRAFTING'],
   DRAFTING: ['QA_REVIEW'],
   QA_REVIEW: ['COMPLETE', 'DRAFTING'], // Admin QA Approved -> COMPLETE, or QA Rejected -> DRAFTING for surveyor revisions
   COMPLETE: [],
 });
+
+export const SURVEYBOOKER_BUCKETS_MAP = Object.freeze({
+  quotes_to_submit: ['ENQUIRY'],
+  terms_to_send: ['QUOTE_ACCEPTED'],
+  jobs_to_book: ['TERMS_SIGNED', 'PAID'],
+  appointments: ['BOOKED'],
+  reports_to_upload: ['INSPECTED', 'DRAFTING', 'QA_REVIEW'],
+  completed: ['COMPLETE'],
+});
+
+export function getStageModelMeta() {
+  return {
+    stages: JOB_STAGES,
+    steps: JOB_STAGE_STEPS,
+    labels: JOB_STAGE_LABELS,
+    surveyBookerBuckets: SURVEYBOOKER_BUCKETS_MAP,
+  };
+}
 
 /**
  * Validates if moving from currentStage to targetStage is permissible.

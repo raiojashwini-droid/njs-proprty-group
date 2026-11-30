@@ -6,6 +6,12 @@ import {
   JOB_STAGE_LABELS,
   normalizeJobStage,
 } from '../../utils/jobStages.js';
+import {
+  CUSTOMER_JOB_SELECT,
+  CUSTOMER_SURVEYOR_SELECT,
+  getCustomerOwnerFilter,
+  toCustomerJobDTO,
+} from '../../utils/dto.js';
 
 /**
  * Customer Menu 1: Dashboard (/customer/my-dashboard)
@@ -17,33 +23,25 @@ export const getCustomerDashboard = async (req, res, next) => {
     const userEmail = (req.user.email || '').toLowerCase().trim();
     const userName = req.user.name || 'Valued Client';
 
-    // Fetch customer's primary active job (strictly scoped by clientId or exact clientEmail)
-    let activeJob = await prisma.job.findFirst({
+    // Fetch customer's primary active job (strictly scoped by clientId)
+    const rawActiveJob = await prisma.job.findFirst({
       where: {
-        OR: [
-          ...(userId ? [{ clientId: userId }] : []),
-          ...(userEmail ? [{ clientEmail: userEmail }] : []),
-        ],
+        ...getCustomerOwnerFilter(req.user),
         stage: { not: 'COMPLETE' },
       },
-      include: {
+      select: {
+        ...CUSTOMER_JOB_SELECT,
         surveyor: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            phone: true,
-            surveyorProfile: true,
-          },
+          select: CUSTOMER_SURVEYOR_SELECT,
         },
         quotes: { orderBy: { createdAt: 'desc' }, take: 1 },
         terms: { orderBy: { createdAt: 'desc' }, take: 1 },
         invoices: { orderBy: { createdAt: 'desc' }, take: 1 },
-        auditTimeline: { orderBy: { createdAt: 'desc' }, take: 15 },
       },
       orderBy: { createdAt: 'desc' },
     });
 
+    let activeJob = rawActiveJob ? toCustomerJobDTO(rawActiveJob) : null;
     let activeQuote = activeJob?.quotes?.[0] || null;
     let activeTerm = activeJob?.terms?.[0] || null;
     let activeInvoice = activeJob?.invoices?.[0] || null;
@@ -59,6 +57,7 @@ export const getCustomerDashboard = async (req, res, next) => {
       if (calculatedStep < 5 && hasPaid) calculatedStep = 5;
       if (calculatedStep < 6 && activeJob.inspectionDate) calculatedStep = 6;
 
+      const surveyorDto = activeJob.surveyor;
       activeJob = {
         ...activeJob,
         timelineStep: calculatedStep,
@@ -68,14 +67,15 @@ export const getCustomerDashboard = async (req, res, next) => {
         property: activeJob.propertyAddress,
         date: activeJob.inspectionDate ? new Date(activeJob.inspectionDate).toLocaleDateString('en-GB') : 'Date: TBD',
         timeSlot: activeJob.inspectionTime || 'Time: TBD',
-        surveyor: activeJob.surveyor?.name || 'Pending Allocation',
+        surveyor: surveyorDto?.name || 'Pending Allocation',
+        surveyorDetails: surveyorDto,
         paymentStatus: hasPaid ? 'Paid' : (activeInvoice?.status || 'Pending'),
         termsStatus: hasSigned ? 'Signed' : 'Pending',
       };
     }
 
-    // If no activeJob exists in prisma.job, check if there is an active lead in prisma.lead
-    if (!activeJob && userEmail) {
+    // If no activeJob exists in prisma.job and user email is verified (ACTIVE), check active lead
+    if (!activeJob && userEmail && req.user?.status === 'ACTIVE') {
       try {
         const lead = await prisma.lead.findFirst({
           where: {
@@ -133,8 +133,8 @@ export const getCustomerDashboard = async (req, res, next) => {
       termsStatus: activeTerm ? (activeTerm.signed ? 'Signed' : 'Pending Signature') : (activeJob?.termsStatus || 'Not Issued'),
       paymentStatus: activeInvoice ? activeInvoice.status : (activeJob?.paymentStatus || 'Pending'),
       totalFee: activeInvoice ? `£${activeInvoice.total}` : activeQuote ? `£${activeQuote.totalAmount}` : (activeJob?.totalFee || '£0'),
-      surveyorName: activeJob?.surveyor?.name || 'Surveyor Allocation in Progress',
-      surveyorAccreditation: activeJob?.surveyor?.surveyorProfile?.accreditation || 'MRICS',
+      surveyorName: activeJob?.surveyorDetails?.name || (typeof activeJob?.surveyor === 'string' ? activeJob.surveyor : 'Surveyor Allocation in Progress'),
+      surveyorAccreditation: activeJob?.surveyorDetails?.accreditation || 'MRICS',
     };
 
     return ApiResponse.success(res, {

@@ -7,7 +7,7 @@ import { sendQuoteProposalEmail } from '../src/services/emailService.js';
 
 const signToken = (user) =>
   jwt.sign(
-    { id: user.id, email: user.email, role: user.role, name: user.name },
+    { id: user.id, email: user.email, role: user.role, name: user.name, tokenVersion: user.tokenVersion ?? 0 },
     process.env.JWT_SECRET,
     { expiresIn: '1d' }
   );
@@ -34,6 +34,16 @@ async function resetTestDb() {
 
 beforeAll(async () => {
   await resetTestDb();
+  await prisma.systemSetting.upsert({
+    where: { key: 'vat_status' },
+    update: { value: 'REGISTERED' },
+    create: { key: 'vat_status', value: 'REGISTERED', category: 'FINANCIAL' },
+  });
+  await prisma.systemSetting.upsert({
+    where: { key: 'vat_number' },
+    update: { value: 'GB000000000' },
+    create: { key: 'vat_number', value: 'GB000000000', category: 'FINANCIAL' },
+  });
 
   adminUser = await prisma.user.create({
     data: {
@@ -286,7 +296,7 @@ describe('3. Quote Accept, Terms Dispatch Guard & Payment Guards', () => {
       issuedBy: adminUser.id,
     });
     quoteFlow = issued.quote;
-    expect(quoteFlow.totalAmount).toBe(600);
+    expect(Number(quoteFlow.totalAmount)).toBe(600);
 
     const accRes = await request(app)
       .post(`/api/v1/customer/quotations/${quoteFlow.id}/accept`)
@@ -299,8 +309,8 @@ describe('3. Quote Accept, Terms Dispatch Guard & Payment Guards', () => {
 
     invoiceFlow = await prisma.invoice.findFirst({ where: { jobId: jobFlow.id } });
     expect(invoiceFlow).toBeTruthy();
-    expect(invoiceFlow.total).toBe(600);
-    expect(invoiceFlow.subtotal).toBe(500);
+    expect(Number(invoiceFlow.total)).toBe(600);
+    expect(Number(invoiceFlow.subtotal)).toBe(500);
 
     termFlow = await prisma.term.findFirst({ where: { jobId: jobFlow.id } });
     expect(termFlow).toBeTruthy();

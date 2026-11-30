@@ -1,6 +1,8 @@
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { getCompanyConfig } from '../config/companyConfig.js';
+import { logActivity } from '../services/activityService.js';
 import { issueQuote } from '../services/quoteService.js';
 import {
   sendQuoteAcceptedEmail,
@@ -8,6 +10,8 @@ import {
   sendPortalActivationEmail,
 } from '../services/emailService.js';
 import { ensureCustomerUser, generateActivationToken } from '../services/customerUserService.js';
+import { notifyAdmins } from '../services/adminNotificationService.js';
+import { transitionJobStage } from '../utils/jobTransitions.js';
 
 /**
  * Superadmin Menu 8: Quotations & Payments (UK 20% VAT, Invoicing, Stripe & BACS)
@@ -15,7 +19,7 @@ import { ensureCustomerUser, generateActivationToken } from '../services/custome
 export const getQuotesList = async (req, res, next) => {
   try {
     const { status } = req.query;
-    const where = {};
+    const where = { deletedAt: null };
     if (status) where.status = status.toUpperCase();
 
     const quotes = await prisma.quote.findMany({
@@ -87,6 +91,7 @@ export const getQuotationsAndPaymentsMetrics = async (req, res, next) => {
   try {
     const [totalQuoted, paidInvoices, pendingInvoices] = await Promise.all([
       prisma.quote.aggregate({
+        where: { deletedAt: null },
         _sum: { totalAmount: true },
       }),
       prisma.invoice.aggregate({
@@ -195,8 +200,9 @@ export const updateQuote = async (req, res, next) => {
       extrasTotal = extras.reduce((sum, item) => sum + (parseFloat(item.amount) || 0), 0);
     }
 
+    const company = await getCompanyConfig();
     const subtotal = Math.max(0, currentFee + extrasTotal - currentDiscount);
-    const vatRate = 20.0;
+    const vatRate = company.vatStatus === 'REGISTERED' ? 20.0 : 0.0;
     const vatAmount = parseFloat(((subtotal * vatRate) / 100).toFixed(2));
     const totalAmount = parseFloat((subtotal + vatAmount).toFixed(2));
 
@@ -261,57 +267,77 @@ export const updateQuote = async (req, res, next) => {
     return ApiResponse.success(
       res,
       { quote: updated },
-      `Quotation ${quote.reference} updated to £${totalAmount.toFixed(2)} (inc. 20% VAT)`
+      `Quotation ${quote.reference} updated to £${totalAmount.toFixed(2)}${company.vatStatus === 'REGISTERED' ? ' (inc. 20% VAT)' : ''}`
     );
   } catch (error) {
     next(error);
   }
 };
 
+const ALLOWED_QUOTE_STATUSES = new Set(['DRAFT', 'SENT', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'SUPERSEDED']);
+const ALLOWED_QUOTE_TRANSITIONS = {
+  DRAFT: new Set(['DRAFT', 'SENT', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'SUPERSEDED']),
+  SENT: new Set(['SENT', 'DRAFT', 'ACCEPTED', 'DECLINED', 'EXPIRED', 'SUPERSEDED']),
+  ACCEPTED: new Set(['ACCEPTED', 'SUPERSEDED']),
+  DECLINED: new Set(['DECLINED', 'SENT', 'SUPERSEDED']),
+  EXPIRED: new Set(['EXPIRED', 'SENT', 'SUPERSEDED']),
+  SUPERSEDED: new Set(['SUPERSEDED']),
+};
+
 export const updateQuoteStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { status } = req.body;
+    const rawStatus = req.body?.status;
+    if (!rawStatus || typeof rawStatus !== 'string') {
+      throw ApiError.badRequest('status is required.');
+    }
+    const normalizedStatus = rawStatus.trim().toUpperCase();
+    if (!ALLOWED_QUOTE_STATUSES.has(normalizedStatus)) {
+      throw ApiError.badRequest(`Invalid quote status "${rawStatus}". Allowed: ${Array.from(ALLOWED_QUOTE_STATUSES).join(', ')}.`);
+    }
 
-    let quoteId = parseInt(id, 10);
+    const rawId = String(id || '').trim();
     let quote = null;
-
-    if (!isNaN(quoteId)) {
-      quote = await prisma.quote.findUnique({ where: { id: quoteId } });
+    if (/^\d+$/.test(rawId)) {
+      quote = await prisma.quote.findUnique({ where: { id: parseInt(rawId, 10) } });
+    }
+    if (!quote && rawId) {
+      quote = await prisma.quote.findFirst({ where: { reference: rawId } });
     }
 
-    if (!quote) {
-      quote = await prisma.quote.findFirst({ where: { reference: String(id) } });
-    }
-
-    // Fallback reference resolution: match without prefix or partial reference (e.g. QUO-2026-373 vs QTE-2026-373)
-    if (!quote) {
-      const cleanRef = String(id).replace(/^(QUO|QTE)-/i, '');
-      quote = await prisma.quote.findFirst({
-        where: {
-          OR: [
-            { reference: { contains: cleanRef } },
-            { reference: `QTE-${cleanRef}` },
-            { reference: `QUO-${cleanRef}` },
-          ],
-        },
-      });
-    }
-
-    const normalizedStatus = (status || 'ACCEPTED').toUpperCase();
-
-    if (!quote) {
+    if (!quote || quote.deletedAt) {
       throw ApiError.notFound(`Quotation not found with identifier: ${id}`);
+    }
+
+    const allowedNext = ALLOWED_QUOTE_TRANSITIONS[quote.status] || new Set([quote.status]);
+    if (!allowedNext.has(normalizedStatus)) {
+      throw ApiError.badRequest(`Invalid status transition from ${quote.status} to ${normalizedStatus}.`);
     }
 
     const updated = await prisma.quote.update({
       where: { id: quote.id },
       data: {
-        status: normalizedStatus === 'PAID' ? 'ACCEPTED' : normalizedStatus,
-        acceptedAt: normalizedStatus === 'ACCEPTED' || normalizedStatus === 'PAID' ? new Date() : quote.acceptedAt,
+        status: normalizedStatus,
+        sentAt: normalizedStatus === 'SENT' ? (quote.sentAt || new Date()) : quote.sentAt,
+        sentById: normalizedStatus === 'SENT' ? (quote.sentById || req.user?.id || null) : quote.sentById,
+        acceptedAt: normalizedStatus === 'ACCEPTED' ? (quote.acceptedAt || new Date()) : quote.acceptedAt,
       },
       include: { job: true, lead: true },
     });
+
+    await prisma.auditLog.create({
+      data: {
+        action: 'QUOTE_STATUS_UPDATED',
+        jobId: quote.jobId || null,
+        userId: req.user?.id || null,
+        details: JSON.stringify({
+          quoteId: quote.id,
+          reference: quote.reference,
+          oldStatus: quote.status,
+          newStatus: normalizedStatus,
+        }),
+      },
+    }).catch(() => {});
 
     let emailSent = false;
     let emailError = null;
@@ -345,8 +371,8 @@ export const updateQuoteStatus = async (req, res, next) => {
 export const settleBacsPayment = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { bacsReference, amountPaid } = req.body;
-    const invoiceId = parseInt(id);
+    const { bacsReference, amountPaid, amount, receivedDate, notes, forceMarkPaid } = req.body || {};
+    const invoiceId = parseInt(id, 10);
 
     const invoice = await prisma.invoice.findUnique({
       where: { id: invoiceId },
@@ -357,36 +383,93 @@ export const settleBacsPayment = async (req, res, next) => {
       throw ApiError.notFound('Invoice record not found');
     }
 
-    const transactionOps = [
-      prisma.invoice.update({
-        where: { id: invoiceId },
-        data: {
-          status: 'PAID',
-          paymentMethod: 'BACS_TRANSFER',
-          bacsReference: bacsReference || `BACS-${Date.now()}`,
-          paidAt: new Date(),
-        },
-      }),
-    ];
-
-    // Advance job to PAID if currently before PAID
-    if (invoice.job && ['QUOTE', 'ACCEPTED'].includes(invoice.job.stage)) {
-      transactionOps.push(
-        prisma.job.update({
-          where: { id: invoice.jobId },
-          data: { stage: 'PAID' },
-        })
+    // Double-verify idempotency: if already PAID, return cleanly without duplicate Payment/AuditLog/emails
+    if (invoice.status === 'PAID') {
+      return ApiResponse.success(
+        res,
+        { invoice, alreadyPaid: true, emailSent: false },
+        'Invoice is already settled and paid'
       );
     }
 
-    const [updated] = await prisma.$transaction(transactionOps);
+    const invoiceTotal = Number(invoice.total || 0);
+    const rawReceived = amountPaid !== undefined ? amountPaid : amount;
+    const received = rawReceived !== undefined && rawReceived !== null && rawReceived !== ''
+      ? Number(rawReceived)
+      : invoiceTotal;
+
+    if (Number.isNaN(received) || received <= 0) {
+      throw ApiError.badRequest('Received amount must be greater than 0');
+    }
+
+    const isPartial = received + 0.005 < invoiceTotal;
+    const isOverpayment = received - 0.005 > invoiceTotal;
+    const paymentStatus = isPartial ? 'PARTIAL' : isOverpayment ? 'OVERPAYMENT' : 'VERIFIED';
+    const resolvedRef = bacsReference || invoice.bacsReference || `BACS-${Date.now()}`;
+    const resolvedDate = receivedDate ? new Date(receivedDate) : new Date();
+
+    const payment = await prisma.payment.create({
+      data: {
+        invoiceId: invoice.id,
+        amount: received,
+        date: resolvedDate,
+        reference: resolvedRef,
+        method: 'BACS_TRANSFER',
+        recordedById: req.user?.id || null,
+        status: paymentStatus,
+        notes:
+          notes ||
+          (isPartial
+            ? `Partial payment received (£${received.toFixed(2)} of £${invoiceTotal.toFixed(2)})`
+            : isOverpayment
+              ? `Overpayment received (£${received.toFixed(2)} vs £${invoiceTotal.toFixed(2)})`
+              : null),
+      },
+    });
+
+    if (isPartial && !forceMarkPaid) {
+      await prisma.auditLog.create({
+        data: {
+          jobId: invoice.jobId,
+          userId: req.user?.id || null,
+          action: 'BACS_PARTIAL_PAYMENT',
+          details: `Partial BACS payment £${received.toFixed(2)} of £${invoiceTotal.toFixed(2)} recorded (Ref: ${resolvedRef}). ${notes || ''}`,
+        },
+      });
+      return ApiResponse.success(
+        res,
+        { invoice, payment, partialPayment: true },
+        'Partial payment recorded; invoice remains awaiting remaining balance'
+      );
+    }
+
+    const updated = await prisma.invoice.update({
+      where: { id: invoiceId },
+      data: {
+        status: 'PAID',
+        paymentMethod: 'BACS_TRANSFER',
+        bacsReference: resolvedRef,
+        paidAt: resolvedDate,
+      },
+    });
+
+    // Advance job to PAID (explicit, idempotent, audit-logged; never goes backwards)
+    if (invoice.jobId) {
+      await transitionJobStage({
+        jobId: invoice.jobId,
+        targetStage: 'PAID',
+        userId: req.user?.id || null,
+        allowSkipIfLower: true,
+        reason: `BACS payment £${received.toFixed(2)} verified & settled by admin (Ref: ${resolvedRef}).`,
+      }).catch((err) => console.error('[BACS stage transition error]:', err.message));
+    }
 
     await prisma.auditLog.create({
       data: {
         jobId: invoice.jobId,
-        userId: req.user.id,
+        userId: req.user?.id || null,
         action: 'BACS_PAYMENT_SETTLED',
-        details: `Reconciled £${invoice.total} BACS payment. Ref: ${bacsReference || 'Bank Transfer'}`,
+        details: `Reconciled £${received.toFixed(2)} BACS payment (${paymentStatus}). Ref: ${resolvedRef}${notes ? ` | Notes: ${notes}` : ''}`,
       },
     });
 
@@ -413,6 +496,16 @@ export const settleBacsPayment = async (req, res, next) => {
     }
 
     // In-App Notifications for Client & Admin
+    await logActivity({
+      jobId: invoice.jobId || null,
+      type: 'PAYMENT_VERIFIED',
+      actorType: req.user?.role || 'ADMIN',
+      actorId: req.user?.id || null,
+      summary: `Payment verified (£${received.toFixed(2)}) for ${invoice.invoiceNumber} by ${req.user?.name || req.user?.email || 'Admin'}`,
+      dedupeKey: `payment-verified-${invoice.id}`,
+      metadata: { invoiceId: invoice.id, invoiceNumber: invoice.invoiceNumber, amount: received },
+    }).catch(() => {});
+
     try {
       const recipientEmail = invoice.clientEmail || invoice.job?.clientEmail;
       let targetUser = null;
@@ -451,15 +544,13 @@ export const settleBacsPayment = async (req, res, next) => {
           const property = invoice.job?.propertyAddress || 'Subject Property';
           const amount = parseFloat(invoice.total || 0).toFixed(2);
 
-          await prisma.notification.create({
-            data: {
-              role: 'ADMIN',
-              title: `Payment Received - Ready to Book (£${amount})`,
-              desc: `Payment received, ${clientName}, ${property}, £${amount}. Assign surveyor and book inspection.`,
-              type: 'READY_TO_BOOK',
-              amount: `£${amount}`,
-              link: `/admin/jobs/${invoice.jobId}`,
-            },
+          await notifyAdmins('PAYMENT', {
+            customerName: clientName,
+            jobReference: invoice.job?.reference || invoice.invoiceNumber,
+            amount: `£${amount}`,
+            title: `Payment Received - Ready to Book (£${amount})`,
+            summary: `Payment received, ${clientName}, ${property}, £${amount}. Assign surveyor and book inspection.`,
+            link: `/admin/jobs/${invoice.jobId}`,
           });
         }
       }
@@ -477,7 +568,221 @@ export const settleBacsPayment = async (req, res, next) => {
       }
     }
 
-    return ApiResponse.success(res, { invoice: updated, emailSent, emailError }, 'BACS payment confirmed and reconciled');
+    return ApiResponse.success(res, { invoice: updated, payment, emailSent, emailError }, 'BACS payment confirmed and reconciled');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const recordUnmatchedPayment = async (req, res, next) => {
+  try {
+    const { amount, receivedDate, reference, notes } = req.body || {};
+    const parsedAmount = Number(amount);
+    if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+      throw ApiError.badRequest('A valid positive payment amount is required');
+    }
+
+    const payment = await prisma.payment.create({
+      data: {
+        invoiceId: null,
+        amount: parsedAmount,
+        date: receivedDate ? new Date(receivedDate) : new Date(),
+        reference: reference || null,
+        method: 'BACS_TRANSFER',
+        recordedById: req.user?.id || null,
+        status: 'UNMATCHED',
+        notes: notes || 'Unmatched bank transfer awaiting invoice allocation.',
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        userId: req.user?.id || null,
+        action: 'UNMATCHED_PAYMENT_RECORDED',
+        details: `Recorded unmatched BACS payment of £${parsedAmount.toFixed(2)} (Ref: ${reference || 'None'}).`,
+      },
+    });
+
+    return ApiResponse.created(res, { payment }, 'Unmatched payment recorded');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getOutstandingInvoices = async (req, res, next) => {
+  try {
+    const invoices = await prisma.invoice.findMany({
+      where: { status: { in: ['PENDING', 'CLAIMED'] } },
+      include: {
+        job: { select: { id: true, reference: true, propertyAddress: true, stage: true } },
+        payments: { orderBy: { createdAt: 'desc' } },
+      },
+      orderBy: { createdAt: 'asc' },
+    });
+    return ApiResponse.success(res, { invoices, total: invoices.length });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const sendOutstandingReminders = async (req, res, next) => {
+  try {
+    const maxReminders = Math.max(1, parseInt(req.body?.maxReminders ?? 3, 10) || 3);
+    const invoices = await prisma.invoice.findMany({
+      where: {
+        status: { in: ['PENDING', 'CLAIMED'] },
+      },
+      include: { job: { select: { reference: true, propertyAddress: true } } },
+    });
+
+    let sentCount = 0;
+    let skippedMaxReached = 0;
+
+    for (const inv of invoices) {
+      if ((inv.reminderCount || 0) >= maxReminders) {
+        skippedMaxReached++;
+        continue;
+      }
+      await prisma.invoice.update({
+        where: { id: inv.id },
+        data: {
+          reminderCount: { increment: 1 },
+          lastReminderAt: new Date(),
+        },
+      });
+      await prisma.auditLog.create({
+        data: {
+          jobId: inv.jobId,
+          userId: req.user?.id || null,
+          action: 'PAYMENT_REMINDER_SENT',
+          details: `Payment reminder #${(inv.reminderCount || 0) + 1} logged for ${inv.invoiceNumber} (£${Number(inv.total).toFixed(2)}).`,
+        },
+      }).catch(() => {});
+      sentCount++;
+    }
+
+    return ApiResponse.success(
+      res,
+      { sentCount, skippedMaxReached, maxReminders },
+      `Processed ${sentCount} payment reminder(s)`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const softDeleteQuote = async (req, res, next) => {
+  try {
+    const quoteId = parseInt(req.params.id, 10);
+    if (Number.isNaN(quoteId)) {
+      throw ApiError.badRequest('Invalid quote ID');
+    }
+
+    const quote = await prisma.quote.findUnique({
+      where: { id: quoteId },
+      include: {
+        job: {
+          include: {
+            invoices: { select: { id: true } },
+            terms: { select: { id: true, signed: true } },
+          },
+        },
+        lead: true,
+      },
+    });
+
+    if (!quote || quote.deletedAt) {
+      throw ApiError.notFound('Quotation not found');
+    }
+
+    if (quote.status === 'ACCEPTED') {
+      throw ApiError.conflict(
+        'Cannot delete an ACCEPTED quotation. Use Cancel/Supersede instead.'
+      );
+    }
+
+    if (quote.job?.invoices?.length > 0) {
+      throw ApiError.conflict(
+        'Cannot delete quotation because an invoice is linked to this job. Use Cancel/Supersede instead.'
+      );
+    }
+
+    if (quote.job?.terms?.some((t) => t.signed)) {
+      throw ApiError.conflict(
+        'Cannot delete quotation because Terms of Engagement have already been signed. Use Cancel/Supersede instead.'
+      );
+    }
+
+    const deleted = await prisma.quote.update({
+      where: { id: quote.id },
+      data: {
+        deletedAt: new Date(),
+        deletedById: req.user?.id || null,
+      },
+    });
+
+    if (quote.leadId) {
+      const remainingActiveQuotes = await prisma.quote.count({
+        where: {
+          leadId: quote.leadId,
+          deletedAt: null,
+          status: { in: ['SENT', 'ACCEPTED'] },
+        },
+      });
+      if (remainingActiveQuotes === 0 && quote.lead?.status === 'QUOTE_SENT') {
+        await prisma.lead.update({
+          where: { id: quote.leadId },
+          data: { status: 'CONTACTED' },
+        });
+      }
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: quote.jobId || null,
+        userId: req.user?.id || null,
+        action: 'QUOTE_SOFT_DELETED',
+        details: `Admin ${req.user?.name || 'Admin'} soft-deleted quotation ${quote.reference}.`,
+      },
+    });
+
+    return ApiResponse.success(
+      res,
+      { quoteId: deleted.id, deletedAt: deleted.deletedAt },
+      'Quotation deleted (soft-deleted and recoverable)'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const restoreQuote = async (req, res, next) => {
+  try {
+    const quoteId = parseInt(req.params.id, 10);
+    if (Number.isNaN(quoteId)) {
+      throw ApiError.badRequest('Invalid quote ID');
+    }
+
+    const quote = await prisma.quote.findUnique({ where: { id: quoteId } });
+    if (!quote || !quote.deletedAt) {
+      throw ApiError.notFound('Deleted quotation not found');
+    }
+
+    const restored = await prisma.quote.update({
+      where: { id: quote.id },
+      data: { deletedAt: null, deletedById: null },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: quote.jobId || null,
+        userId: req.user?.id || null,
+        action: 'QUOTE_RESTORED',
+        details: `Admin ${req.user?.name || 'Admin'} restored quotation ${quote.reference}.`,
+      },
+    });
+
+    return ApiResponse.success(res, { quote: restored }, 'Quotation restored');
   } catch (error) {
     next(error);
   }

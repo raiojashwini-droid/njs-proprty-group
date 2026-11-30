@@ -1,6 +1,12 @@
 import crypto from 'crypto';
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import {
+  londonLocalToUtc,
+  formatLondonDate,
+  formatLondonTime,
+  getLondonTodayRange,
+} from '../../utils/londonTime.js';
 
 /**
  * Retrieve or generate a per-surveyor random secret token stored in SystemSetting
@@ -54,31 +60,44 @@ const escapeIcs = (str) => {
 const buildJobVEvent = (job, frontendUrl = 'http://localhost:5173') => {
   const inspectionDate = job.inspectionDate ? new Date(job.inspectionDate) : new Date();
 
-  // Parse inspection time (e.g. "10:00 - 13:00" or daylight default 10:00 AM)
-  let startHour = 10;
-  let startMinute = 0;
-  let endHour = 13;
-  let endMinute = 0;
+  let startDate;
+  let endDate;
 
-  if (job.inspectionTime) {
-    const timeMatch = job.inspectionTime.match(/(\d{1,2}):(\d{2})/);
-    if (timeMatch) {
-      startHour = parseInt(timeMatch[1], 10);
-      startMinute = parseInt(timeMatch[2], 10);
-      endHour = startHour + 2;
-      endMinute = startMinute + 30;
-      if (endMinute >= 60) {
-        endHour += 1;
-        endMinute -= 60;
+  if (job._appointmentStart && job._appointmentEnd) {
+    startDate = new Date(job._appointmentStart);
+    endDate = new Date(job._appointmentEnd);
+  } else {
+    const londonDateStr = formatLondonDate(inspectionDate);
+    let startHour = 10;
+    let startMinute = 0;
+    let endHour = 12;
+    let endMinute = 30;
+
+    if (job.inspectionTime) {
+      const rangeMatch = job.inspectionTime.match(/(\d{1,2}):(\d{2})\s*[-–]\s*(\d{1,2}):(\d{2})/);
+      const singleMatch = job.inspectionTime.match(/(\d{1,2}):(\d{2})/);
+      if (rangeMatch) {
+        startHour = parseInt(rangeMatch[1], 10);
+        startMinute = parseInt(rangeMatch[2], 10);
+        endHour = parseInt(rangeMatch[3], 10);
+        endMinute = parseInt(rangeMatch[4], 10);
+      } else if (singleMatch) {
+        startHour = parseInt(singleMatch[1], 10);
+        startMinute = parseInt(singleMatch[2], 10);
+        endHour = startHour + 2;
+        endMinute = startMinute + 30;
+        if (endMinute >= 60) {
+          endHour += 1;
+          endMinute -= 60;
+        }
       }
     }
+
+    const sTime = `${String(startHour).padStart(2, '0')}:${String(startMinute).padStart(2, '0')}`;
+    const eTime = `${String(endHour).padStart(2, '0')}:${String(endMinute).padStart(2, '0')}`;
+    startDate = londonLocalToUtc(londonDateStr, sTime);
+    endDate = londonLocalToUtc(londonDateStr, eTime);
   }
-
-  const startDate = new Date(inspectionDate);
-  startDate.setHours(startHour, startMinute, 0, 0);
-
-  const endDate = new Date(inspectionDate);
-  endDate.setHours(endHour, endMinute, 0, 0);
 
   const dtStamp = formatIcsUtc(job.updatedAt || new Date());
   const dtStart = formatIcsUtc(startDate);
@@ -147,7 +166,7 @@ export const getSurveyorCalendar = async (req, res, next) => {
       where.inspectionDate = { gte: start, lte: end };
     }
 
-    const events = await prisma.job.findMany({
+    const rawEvents = await prisma.job.findMany({
       where,
       select: {
         id: true,
@@ -160,6 +179,12 @@ export const getSurveyorCalendar = async (req, res, next) => {
         stage: true,
         keyCollectionDetails: true,
         specialInstructions: true,
+        estateAgentName: true,
+        estateAgentPhone: true,
+        estateAgentEmail: true,
+        vendorName: true,
+        vendorPhone: true,
+        accessInstructions: true,
         company: {
           select: { name: true, branchName: true, contactPhone: true },
         },
@@ -167,9 +192,26 @@ export const getSurveyorCalendar = async (req, res, next) => {
       orderBy: { inspectionDate: 'asc' },
     });
 
+    const { todayStr } = getLondonTodayRange();
+    const events = rawEvents.map((ev) => {
+      const londonDate = ev.inspectionDate ? formatLondonDate(ev.inspectionDate) : null;
+      let classification = 'UPCOMING';
+      if (londonDate) {
+        if (londonDate === todayStr) classification = 'TODAY';
+        else if (londonDate < todayStr) classification = 'PAST';
+      }
+      return {
+        ...ev,
+        londonDate,
+        isToday: londonDate === todayStr,
+        classification,
+        timezone: 'Europe/London',
+      };
+    });
+
     const feedToken = await getOrCreateSurveyorFeedToken(surveyorId);
 
-    return ApiResponse.success(res, { events, total: events.length, feedToken });
+    return ApiResponse.success(res, { events, total: events.length, feedToken, todayLondon: todayStr });
   } catch (error) {
     next(error);
   }
@@ -219,23 +261,48 @@ export const getSurveyorIcalFeed = async (req, res, next) => {
       select: { id: true, name: true, email: true },
     });
 
-    const jobs = await prisma.job.findMany({
-      where: {
-        surveyorId,
-        inspectionDate: { not: null },
-      },
-      include: {
-        company: {
-          select: { name: true, branchName: true, contactPhone: true },
+    const [appointments, jobs] = await Promise.all([
+      prisma.appointment.findMany({
+        where: { surveyorId, status: 'SCHEDULED' },
+        include: {
+          job: {
+            include: {
+              company: { select: { name: true, branchName: true, contactPhone: true } },
+            },
+          },
         },
-      },
-      orderBy: { inspectionDate: 'asc' },
-    });
+        orderBy: { start: 'asc' },
+      }),
+      prisma.job.findMany({
+        where: {
+          surveyorId,
+          inspectionDate: { not: null },
+        },
+        include: {
+          company: {
+            select: { name: true, branchName: true, contactPhone: true },
+          },
+        },
+        orderBy: { inspectionDate: 'asc' },
+      }),
+    ]);
 
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
     const surveyorName = surveyor?.name || 'Surveyor';
 
-    const eventsIcs = jobs.map((j) => buildJobVEvent(j, frontendUrl)).join('\r\n');
+    const coveredJobIds = new Set(appointments.map((a) => a.jobId));
+    const appointmentJobs = appointments.map((a) => ({
+      ...a.job,
+      _appointmentStart: a.start,
+      _appointmentEnd: a.end,
+      inspectionDate: a.start,
+      inspectionTime: `${formatLondonTime(a.start)} - ${formatLondonTime(a.end)}`,
+    }));
+    const legacyJobs = jobs.filter((j) => !coveredJobIds.has(j.id));
+
+    const eventsIcs = [...appointmentJobs, ...legacyJobs]
+      .map((j) => buildJobVEvent(j, frontendUrl))
+      .join('\r\n');
 
     const icsContent = [
       'BEGIN:VCALENDAR',

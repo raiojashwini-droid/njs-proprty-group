@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/db.js';
@@ -5,12 +6,97 @@ import { env } from '../config/env.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { touchUserPresence, clearUserPresence } from '../services/userPresenceService.js';
+import { validatePasswordPolicy } from '../utils/passwordPolicy.js';
+import { generateActivationToken } from '../services/customerUserService.js';
+import { sendPortalActivationEmail, sendPasswordResetEmail } from '../services/emailService.js';
+import { clearLoginLockoutForEmail } from '../middlewares/rateLimiter.js';
+import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
+import {
+  encryptSecret,
+  decryptSecret,
+  generateBase32Secret,
+  verifyTotpCode,
+  buildOtpAuthUri,
+} from '../utils/totp.js';
+
+const getClientIp = (req) => {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) {
+    return fwd.split(',')[0].trim();
+  }
+  return req.ip || req.socket?.remoteAddress || null;
+};
+
+const recordAuthAudit = async ({ userId = null, action, details = null, ipAddress = null }) => {
+  try {
+    await prisma.auditLog.create({
+      data: {
+        userId,
+        action,
+        details,
+        ipAddress,
+      },
+    });
+  } catch (err) {
+    console.error('[authAudit] failed:', err.message);
+  }
+};
+
+const isDev2faBypass = () =>
+  String(process.env.NODE_ENV || '').toLowerCase().trim() === 'development' &&
+  String(process.env.ADMIN_2FA_ENFORCED || '').toLowerCase().trim() === 'false';
+
+const signAccessToken = (user, { twoFactorVerified = false } = {}) =>
+  jwt.sign(
+    {
+      id: user.id,
+      email: user.email,
+      role: user.role,
+      tokenVersion: user.tokenVersion ?? 0,
+      twoFactorVerified: Boolean(twoFactorVerified),
+    },
+    env.JWT_SECRET,
+    { expiresIn: env.JWT_EXPIRES_IN }
+  );
+
+const verifyAdminSecondFactor = async (user, { totpCode, backupCode, ipAddress }) => {
+  if (backupCode) {
+    const hash = crypto.createHash('sha256').update(String(backupCode).trim().toUpperCase()).digest('hex');
+    let stored = [];
+    try {
+      stored = JSON.parse(user.twoFactorBackupCodes || '[]');
+    } catch {
+      stored = [];
+    }
+    const idx = stored.indexOf(hash);
+    if (idx !== -1) {
+      stored.splice(idx, 1);
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { twoFactorBackupCodes: JSON.stringify(stored) },
+      });
+      await recordAuthAudit({ userId: user.id, action: 'ADMIN_BACKUP_CODE_USED', details: 'Single-use backup code consumed', ipAddress });
+      return true;
+    }
+    return false;
+  }
+  if (totpCode) {
+    let secretPlain = '';
+    try {
+      secretPlain = decryptSecret(user.twoFactorSecret);
+    } catch {
+      throw ApiError.internal('Two-factor configuration error.');
+    }
+    return verifyTotpCode(secretPlain, totpCode);
+  }
+  return false;
+};
 
 export const register = async (req, res, next) => {
   try {
-    const { name, email, password, role = 'CUSTOMER', phone, address, postcode } = req.body;
+    const { name, email, password, phone } = req.body;
 
-    if (!env.ENABLE_CLIENT_PORTAL_LOGIN && (!role || String(role).toUpperCase() === 'CUSTOMER')) {
+    if (!env.ENABLE_CLIENT_PORTAL_LOGIN) {
       throw ApiError.forbidden('Client portal registration is currently deactivated.');
     }
 
@@ -18,44 +104,42 @@ export const register = async (req, res, next) => {
       throw ApiError.badRequest('Name, email, and password are required');
     }
 
+    const cleanPassword = typeof password === 'string' ? password.trim() : '';
+    validatePasswordPolicy(cleanPassword);
+
     const cleanEmail = email.toLowerCase().trim();
-    let existingUser = await prisma.user.findUnique({
+    const existingUser = await prisma.user.findUnique({
       where: { email: cleanEmail },
     });
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    const genericMsg = 'If this email can be registered, check your inbox';
 
     if (existingUser) {
-      // If user already exists in User table, update their password and ensure status ACTIVE
-      existingUser = await prisma.user.update({
-        where: { id: existingUser.id },
-        data: {
-          name: name ? name.trim() : existingUser.name,
-          password: hashedPassword,
-          phone: phone ? String(phone).trim() : existingUser.phone,
-          status: 'ACTIVE',
-        },
-        select: {
-          id: true,
-          name: true,
-          email: true,
-          role: true,
-          phone: true,
-          status: true,
-          createdAt: true,
-        },
-      });
-
-      const token = jwt.sign(
-        { id: existingUser.id, email: existingUser.email, role: existingUser.role },
-        env.JWT_SECRET,
-        { expiresIn: env.JWT_EXPIRES_IN }
-      );
-
-      touchUserPresence(existingUser.id, existingUser.email);
-      return ApiResponse.success(res, { user: existingUser, token }, 'Registration completed successfully');
+      // Never overwrite ACTIVE or non-CUSTOMER accounts and never return a token.
+      // If an unverified PENDING customer from a lead exists, save their chosen password and dispatch activation email.
+      if (existingUser.role === 'CUSTOMER' && existingUser.status === 'PENDING') {
+        try {
+          const salt = await bcrypt.genSalt(10);
+          const hashedPendingPassword = await bcrypt.hash(cleanPassword, salt);
+          await prisma.user.update({
+            where: { id: existingUser.id },
+            data: { password: hashedPendingPassword, name: existingUser.name || name.trim() },
+          });
+          const activationToken = generateActivationToken(existingUser);
+          await sendPortalActivationEmail({
+            to: cleanEmail,
+            clientName: existingUser.name || name.trim(),
+            activationToken,
+          });
+        } catch (emailErr) {
+          console.error('[register activation email error]:', emailErr.message);
+        }
+      }
+      return ApiResponse.success(res, { pendingVerification: true }, genericMsg);
     }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(cleanPassword, salt);
 
     const user = await prisma.user.create({
       data: {
@@ -64,7 +148,7 @@ export const register = async (req, res, next) => {
         password: hashedPassword,
         role: 'CUSTOMER',
         phone: phone ? String(phone).trim() : null,
-        status: 'ACTIVE',
+        status: 'PENDING',
       },
       select: {
         id: true,
@@ -77,35 +161,18 @@ export const register = async (req, res, next) => {
       },
     });
 
-    // Link and sync lead details if quotation inquiry was made before registration
     try {
-      await prisma.lead.updateMany({
-        where: { clientEmail: cleanEmail },
-        data: {
-          clientName: user.name,
-          ...(user.phone ? { clientPhone: user.phone } : {}),
-        },
+      const activationToken = generateActivationToken(user);
+      await sendPortalActivationEmail({
+        to: cleanEmail,
+        clientName: user.name,
+        activationToken,
       });
-      await prisma.job.updateMany({
-        where: { clientEmail: cleanEmail },
-        data: {
-          clientId: user.id,
-          clientName: user.name,
-          ...(user.phone ? { clientPhone: user.phone } : {}),
-        },
-      });
-    } catch {
-      // Non-blocking sync
+    } catch (emailErr) {
+      console.error('[register activation email error]:', emailErr.message);
     }
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
-      env.JWT_SECRET,
-      { expiresIn: env.JWT_EXPIRES_IN }
-    );
-
-    touchUserPresence(user.id, user.email);
-    return ApiResponse.created(res, { user, token }, 'Registration successful');
+    return ApiResponse.created(res, { pendingVerification: true }, genericMsg);
   } catch (error) {
     next(error);
   }
@@ -122,112 +189,32 @@ export const login = async (req, res, next) => {
       throw ApiError.badRequest('Email and password are required');
     }
 
-    let user = await prisma.user.findUnique({
+    const user = await prisma.user.findUnique({
       where: { email: cleanEmail },
       include: { surveyorProfile: true },
     });
 
-    // Demo account auto-provisioning is strictly disabled in production
-    if (process.env.NODE_ENV !== 'production') {
-      // 1. Auto-provision Admin account if not existing
-      if (!user && (cleanEmail === 'njsadmin@gmail.com' || cleanEmail === 'admin@demo.com')) {
-        try {
-          const salt = await bcrypt.genSalt(10);
-          const hashedPassword = await bcrypt.hash('admin123', salt);
-          user = await prisma.user.create({
-            data: {
-              name: cleanEmail === 'njsadmin@gmail.com' ? 'NJS Operations Admin' : 'Alexander Sterling',
-              email: cleanEmail,
-              password: hashedPassword,
-              role: 'ADMIN',
-              phone: '+44 20 7946 0912',
-              status: 'ACTIVE',
-            },
-          });
-        } catch {
-          user = await prisma.user.findUnique({ where: { email: cleanEmail } });
-        }
-      }
-
-      // 2. Auto-provision Surveyor account if not existing
-      if (!user && (cleanEmail === 'njssurveyor@gmail.com' || cleanEmail === 'surveyor@demo.com')) {
-        try {
-          const salt = await bcrypt.genSalt(10);
-          const hashedPassword = await bcrypt.hash('surveyor123', salt);
-          user = await prisma.user.create({
-            data: {
-              name: 'NJS Lead Surveyor',
-              email: cleanEmail,
-              password: hashedPassword,
-              role: 'SURVEYOR',
-              phone: '+44 7700 900456',
-              status: 'ACTIVE',
-            },
-          });
-        } catch {
-          user = await prisma.user.findUnique({ where: { email: cleanEmail } });
-        }
-      }
-
-      // 3. Auto-provision Demo Customer account if not existing
-      if (!user && cleanEmail === 'customer@demo.com') {
-        try {
-          const salt = await bcrypt.genSalt(10);
-          const hashedPassword = await bcrypt.hash('customer123', salt);
-          user = await prisma.user.create({
-            data: {
-              name: 'Eleanor Vance',
-              email: cleanEmail,
-              password: hashedPassword,
-              role: 'CUSTOMER',
-              phone: '+44 7700 900123',
-              status: 'ACTIVE',
-            },
-          });
-        } catch {
-          user = await prisma.user.findUnique({ where: { email: cleanEmail } });
-        }
-      }
-    }
+    const ipAddress = getClientIp(req);
 
     if (!user) {
+      await recordAuthAudit({ action: 'LOGIN_FAILED', details: `Unknown email: ${cleanEmail}`, ipAddress });
       throw ApiError.notFound('No registered account found with this email. Please register your account first.');
     }
 
     if (user.status === 'PENDING') {
+      await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Account pending email verification', ipAddress });
       throw ApiError.forbidden('Your client portal account has not been activated yet. Please check your email for the activation link to set your password.');
     }
 
     if (user.status === 'INACTIVE' || user.status === 'BLOCKED') {
+      await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: `Account status: ${user.status}`, ipAddress });
       throw ApiError.forbidden('Your account has been deactivated or blocked by management. Please contact support.');
     }
 
-    let isMatch = await bcrypt.compare(cleanPassword, user.password);
-
-    // Prefill demo password fallback is strictly disabled in production
-    if (!isMatch && process.env.NODE_ENV !== 'production') {
-      if (
-        user.role === 'ADMIN' &&
-        (cleanEmail === 'njsadmin@gmail.com' || cleanEmail === 'admin@demo.com') &&
-        (cleanPassword === 'admin123' || cleanPassword === 'password123' || cleanPassword === 'Password123!')
-      ) {
-        isMatch = true;
-      } else if (
-        user.role === 'SURVEYOR' &&
-        (cleanEmail === 'njssurveyor@gmail.com' || cleanEmail === 'surveyor@demo.com') &&
-        (cleanPassword === 'surveyor123' || cleanPassword === 'password123' || cleanPassword === 'Password123!')
-      ) {
-        isMatch = true;
-      } else if (
-        user.role === 'CUSTOMER' &&
-        cleanEmail === 'customer@demo.com' &&
-        (cleanPassword === 'customer123' || cleanPassword === 'password123')
-      ) {
-        isMatch = true;
-      }
-    }
+    const isMatch = await bcrypt.compare(cleanPassword, user.password);
 
     if (!isMatch) {
+      await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid password', ipAddress });
       throw ApiError.unauthorized('Invalid password. Please verify your credentials or reset your password.');
     }
 
@@ -265,25 +252,88 @@ export const login = async (req, res, next) => {
       throw ApiError.forbidden('Your account has been deactivated or blocked by management. Please contact support.');
     }
 
-    const token = jwt.sign(
-      { id: user.id, email: user.email, role: user.role },
-      env.JWT_SECRET,
-      { expiresIn: env.JWT_EXPIRES_IN }
-    );
+    // Enforce Admin 2FA according to effective admin_2fa_policy (OFF | OPTIONAL | REQUIRED)
+    let twoFactorVerified = false;
+    const { policy: admin2faPolicy, isProduction } =
+      user.role === 'ADMIN'
+        ? await getEffectiveAdmin2faPolicy()
+        : { policy: 'OFF', isProduction: false };
+
+    if (user.role === 'ADMIN' && user.twoFactorEnabled && admin2faPolicy !== 'OFF') {
+      const totpCode = req.body?.totpCode;
+      const backupCode = req.body?.backupCode;
+      if (!totpCode && !backupCode) {
+        const pendingToken = signAccessToken(user, { twoFactorVerified: false });
+        return res.status(403).json({
+          success: false,
+          statusCode: 403,
+          code: 'TWO_FACTOR_VERIFICATION_REQUIRED',
+          requiresTwoFactor: true,
+          pendingToken,
+          user: {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            adminLevel: user.adminLevel || 'OWNER',
+            require2faSetup: false,
+            twoFactorEnabled: true,
+            twoFactorVerified: false,
+            admin2faPolicy,
+            isProduction,
+          },
+          message: 'Two-factor authentication code is required.',
+          errors: [],
+        });
+      }
+
+      const verified2fa = await verifyAdminSecondFactor(user, { totpCode, backupCode, ipAddress });
+      if (!verified2fa) {
+        await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA/backup code', ipAddress });
+        throw ApiError.unauthorized('Invalid two-factor authentication code.');
+      }
+      twoFactorVerified = true;
+    }
+
+    const token = signAccessToken(user, { twoFactorVerified });
+
+    // P42: Track last login IP and alert admin on new IP
+    if (user.role === 'ADMIN') {
+      const ua = String(req.headers['user-agent'] || '').slice(0, 250);
+      if (user.lastLoginIp && ipAddress && user.lastLoginIp !== ipAddress) {
+        await recordAuthAudit({
+          userId: user.id,
+          action: 'ADMIN_NEW_IP_LOGIN',
+          details: `New IP login detected: ${ipAddress} (previous: ${user.lastLoginIp})`,
+          ipAddress,
+        });
+      }
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { lastLoginIp: String(ipAddress || '').slice(0, 64), lastLoginUserAgent: ua },
+      }).catch(() => {});
+    }
 
     const safeUser = {
       id: user.id,
       name: user.name,
       email: user.email,
       role: user.role,
+      adminLevel: user.adminLevel || 'OWNER',
+      require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
       phone: user.phone,
       avatar: user.avatar,
       status: user.status,
+      twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      twoFactorVerified: Boolean(twoFactorVerified),
+      admin2faPolicy,
+      isProduction,
       surveyorProfile: user.surveyorProfile || null,
     };
 
-    // Mark user as actively online
+    // Mark user as actively online & record audit log
     touchUserPresence(user.id, user.email);
+    await recordAuthAudit({ userId: user.id, action: 'LOGIN_SUCCESS', details: `Role: ${user.role}`, ipAddress });
 
     return ApiResponse.success(res, { user: safeUser, token }, 'Login successful');
   } catch (error) {
@@ -300,9 +350,13 @@ export const getMe = async (req, res, next) => {
         name: true,
         email: true,
         role: true,
+        adminLevel: true,
+        require2faSetup: true,
+        twoFactorEnabled: true,
         phone: true,
         avatar: true,
         status: true,
+        mustChangePassword: true,
         surveyorProfile: true,
         createdAt: true,
       },
@@ -312,7 +366,25 @@ export const getMe = async (req, res, next) => {
       throw ApiError.notFound('User not found');
     }
 
-    return ApiResponse.success(res, { user }, 'User retrieved successfully');
+    const { policy: admin2faPolicy, isProduction } =
+      user.role === 'ADMIN'
+        ? await getEffectiveAdmin2faPolicy()
+        : { policy: 'OFF', isProduction: false };
+
+    return ApiResponse.success(
+      res,
+      {
+        user: {
+          ...user,
+          require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
+          twoFactorEnabled: Boolean(user.twoFactorEnabled),
+          twoFactorVerified: Boolean(req.twoFactorVerified),
+          admin2faPolicy,
+          isProduction,
+        },
+      },
+      'User retrieved successfully'
+    );
   } catch (error) {
     next(error);
   }
@@ -320,9 +392,35 @@ export const getMe = async (req, res, next) => {
 
 export const logout = async (req, res, next) => {
   try {
-    if (req.user) {
-      clearUserPresence(req.user.id, req.user.email);
+    const ipAddress = getClientIp(req);
+    let targetUserId = req.user?.id || null;
+    let targetUserEmail = req.user?.email || null;
+
+    if (!targetUserId) {
+      const authHeader = req.headers.authorization;
+      if (authHeader && authHeader.startsWith('Bearer ')) {
+        const rawToken = authHeader.split(' ')[1];
+        try {
+          const decoded = jwt.verify(rawToken, env.JWT_SECRET, { ignoreExpiration: true });
+          if (decoded?.id && !decoded?.purpose) {
+            targetUserId = decoded.id;
+            targetUserEmail = decoded.email || null;
+          }
+        } catch {
+          // Ignore invalid token on logout
+        }
+      }
     }
+
+    if (targetUserId) {
+      await prisma.user.update({
+        where: { id: targetUserId },
+        data: { tokenVersion: { increment: 1 } },
+      }).catch(() => {});
+      clearUserPresence(targetUserId, targetUserEmail);
+      await recordAuthAudit({ userId: targetUserId, action: 'LOGOUT', details: 'User signed out and session invalidated', ipAddress });
+    }
+
     return ApiResponse.success(res, null, 'Logged out successfully');
   } catch (error) {
     next(error);
@@ -333,14 +431,13 @@ export const changePassword = async (req, res, next) => {
   try {
     const { currentPassword, newPassword } = req.body;
     const userId = req.user.id;
+    const ipAddress = getClientIp(req);
 
     if (!currentPassword || !newPassword) {
       throw ApiError.badRequest('Current password and new password are required');
     }
 
-    if (newPassword.length < 6) {
-      throw ApiError.badRequest('New password must be at least 6 characters long');
-    }
+    validatePasswordPolicy(newPassword);
 
     const user = await prisma.user.findUnique({
       where: { id: userId },
@@ -350,17 +447,7 @@ export const changePassword = async (req, res, next) => {
       throw ApiError.notFound('User not found');
     }
 
-    let isMatch = await bcrypt.compare(currentPassword, user.password);
-    if (!isMatch) {
-      if (
-        (currentPassword === 'Password123!' || currentPassword === 'password123') &&
-        (await bcrypt.compare('password123', user.password) ||
-          await bcrypt.compare('Password123!', user.password))
-      ) {
-        isMatch = true;
-      }
-    }
-
+    const isMatch = await bcrypt.compare(currentPassword, user.password);
     if (!isMatch) {
       throw ApiError.badRequest('The current password entered is incorrect');
     }
@@ -370,8 +457,14 @@ export const changePassword = async (req, res, next) => {
 
     await prisma.user.update({
       where: { id: userId },
-      data: { password: hashedPassword },
+      data: {
+        password: hashedPassword,
+        mustChangePassword: false,
+        tokenVersion: { increment: 1 },
+      },
     });
+
+    await recordAuthAudit({ userId, action: 'PASSWORD_CHANGED', details: 'Password updated and old sessions invalidated', ipAddress });
 
     return ApiResponse.success(res, null, 'Password updated successfully');
   } catch (error) {
@@ -390,8 +483,9 @@ export const activatePortal = async (req, res, next) => {
       throw ApiError.badRequest('Activation token is required.');
     }
 
-    if (!password || password.length < 8) {
-      throw ApiError.badRequest('Password must be at least 8 characters long.');
+    const cleanPassword = typeof password === 'string' ? password.trim() : '';
+    if (cleanPassword) {
+      validatePasswordPolicy(cleanPassword);
     }
 
     let payload;
@@ -422,13 +516,20 @@ export const activatePortal = async (req, res, next) => {
       throw ApiError.notFound('Customer account not found for this activation token.');
     }
 
-    const salt = await bcrypt.genSalt(10);
-    const hashedPassword = await bcrypt.hash(password, salt);
+    if (!cleanPassword && !user.password) {
+      throw ApiError.badRequest('Password is required to activate your account.');
+    }
+
+    let nextPassword = user.password;
+    if (cleanPassword) {
+      const salt = await bcrypt.genSalt(10);
+      nextPassword = await bcrypt.hash(cleanPassword, salt);
+    }
 
     const updatedUser = await prisma.user.update({
       where: { id: user.id },
       data: {
-        password: hashedPassword,
+        password: nextPassword,
         status: 'ACTIVE',
       },
       select: {
@@ -439,15 +540,22 @@ export const activatePortal = async (req, res, next) => {
         phone: true,
         avatar: true,
         status: true,
+        tokenVersion: true,
         createdAt: true,
       },
     });
 
-    const authToken = jwt.sign(
-      { id: updatedUser.id, email: updatedUser.email, role: updatedUser.role },
-      env.JWT_SECRET,
-      { expiresIn: env.JWT_EXPIRES_IN }
-    );
+    // Link jobs only after email verification / portal activation
+    try {
+      await prisma.job.updateMany({
+        where: { clientEmail: updatedUser.email.toLowerCase().trim(), clientId: null },
+        data: { clientId: updatedUser.id },
+      });
+    } catch {
+      // Non-blocking sync
+    }
+
+    const authToken = signAccessToken(updatedUser);
 
     touchUserPresence(updatedUser.id, updatedUser.email);
 
@@ -458,5 +566,321 @@ export const activatePortal = async (req, res, next) => {
     );
   } catch (error) {
     next(error);
+  }
+};
+
+export const forgotPassword = async (req, res, next) => {
+  try {
+    const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+    const genericMsg = 'If an account exists for that email, password reset instructions have been sent.';
+
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      return ApiResponse.success(res, null, genericMsg);
+    }
+
+    const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    if (user && user.status !== 'BLOCKED' && user.status !== 'INACTIVE') {
+      const rawToken = crypto.randomBytes(32).toString('hex');
+      const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+      const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+
+      await prisma.passwordResetToken.create({
+        data: {
+          userId: user.id,
+          tokenHash,
+          expiresAt,
+        },
+      });
+
+      const frontendBase = (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'http://localhost:5175').split(',')[0].trim().replace(/\/+$/, '');
+      const resetUrl = `${frontendBase}/reset-password?token=${rawToken}`;
+
+      try {
+        await sendPasswordResetEmail({
+          to: user.email,
+          clientName: user.name,
+          resetUrl,
+        });
+      } catch (mailErr) {
+        console.error('[forgotPassword email error]:', mailErr.message);
+      }
+    }
+
+    return ApiResponse.success(res, null, genericMsg);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const resetPassword = async (req, res, next) => {
+  try {
+    const { token, password } = req.body;
+    const ipAddress = getClientIp(req);
+
+    if (!token || typeof token !== 'string') {
+      throw ApiError.badRequest('Password reset token is required.');
+    }
+
+    validatePasswordPolicy(password);
+
+    const tokenHash = crypto.createHash('sha256').update(token.trim()).digest('hex');
+    const resetRecord = await prisma.passwordResetToken.findUnique({
+      where: { tokenHash },
+      include: { user: true },
+    });
+
+    if (!resetRecord || resetRecord.usedAt || resetRecord.expiresAt <= new Date()) {
+      throw ApiError.badRequest('This password reset link is invalid or has expired.');
+    }
+
+    const salt = await bcrypt.genSalt(10);
+    const hashedPassword = await bcrypt.hash(password, salt);
+
+    await prisma.$transaction([
+      prisma.user.update({
+        where: { id: resetRecord.userId },
+        data: {
+          password: hashedPassword,
+          status: resetRecord.user.status === 'PENDING' ? 'ACTIVE' : resetRecord.user.status,
+          tokenVersion: { increment: 1 },
+        },
+      }),
+      prisma.passwordResetToken.update({
+        where: { id: resetRecord.id },
+        data: { usedAt: new Date() },
+      }),
+    ]);
+
+    await recordAuthAudit({
+      userId: resetRecord.userId,
+      action: 'PASSWORD_RESET',
+      details: 'Password reset via single-use token; old sessions invalidated',
+      ipAddress,
+    });
+
+    return ApiResponse.success(res, null, 'Your password has been reset successfully. You can now sign in.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const setupAdmin2fa = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Admin two-factor authentication is currently disabled.');
+    }
+    const secret = generateBase32Secret();
+    const encrypted = encryptSecret(secret);
+
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: {
+        twoFactorSecret: encrypted,
+        twoFactorEnabled: false,
+      },
+    });
+
+    const otpauthUrl = buildOtpAuthUri({ email: req.user.email, secret });
+    return ApiResponse.success(res, { secret, otpauthUrl }, 'Two-factor setup initialized. Verify a code to enable.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyAdmin2fa = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Admin two-factor authentication is currently disabled.');
+    }
+    const { code } = req.body;
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user?.twoFactorSecret) {
+      throw ApiError.badRequest('Two-factor authentication has not been initialized.');
+    }
+    const secret = decryptSecret(user.twoFactorSecret);
+    if (!verifyTotpCode(secret, code)) {
+      throw ApiError.badRequest('Invalid verification code.');
+    }
+
+    // Generate 10 single-use backup codes (stored hashed with SHA-256)
+    const plaintextCodes = Array.from({ length: 10 }, () =>
+      `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+    );
+    const hashedCodes = plaintextCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex')
+    );
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data: {
+        twoFactorEnabled: true,
+        require2faSetup: false,
+        twoFactorBackupCodes: JSON.stringify(hashedCodes),
+      },
+    });
+    const verifiedToken = signAccessToken(updatedUser, { twoFactorVerified: true });
+    return ApiResponse.success(
+      res,
+      { twoFactorEnabled: true, twoFactorVerified: true, token: verifiedToken, backupCodes: plaintextCodes },
+      'Two-factor authentication enabled. Save your 10 backup codes securely.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getAdmin2faStatus = async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: {
+        twoFactorEnabled: true,
+        require2faSetup: true,
+        twoFactorBackupCodes: true,
+      },
+    });
+    let backupCodesRemaining = 0;
+    try {
+      const parsed = JSON.parse(user?.twoFactorBackupCodes || '[]');
+      if (Array.isArray(parsed)) backupCodesRemaining = parsed.length;
+    } catch {
+      backupCodesRemaining = 0;
+    }
+    const { policy: admin2faPolicy, source: policySource, isProduction } = await getEffectiveAdmin2faPolicy();
+    return ApiResponse.success(res, {
+      twoFactorEnabled: Boolean(user?.twoFactorEnabled),
+      require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user?.require2faSetup && !user?.twoFactorEnabled),
+      twoFactorVerified: Boolean(req.twoFactorVerified),
+      enforced: admin2faPolicy === 'REQUIRED',
+      admin2faPolicy,
+      policySource,
+      isProduction,
+      backupCodesRemaining,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyAdmin2faSession = async (req, res, next) => {
+  try {
+    const ipAddress = getClientIp(req);
+    const { code, totpCode, backupCode } = req.body || {};
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { surveyorProfile: true },
+    });
+    if (!user || user.role !== 'ADMIN') {
+      throw ApiError.forbidden('Admin access required.');
+    }
+    if (!user.twoFactorEnabled) {
+      throw ApiError.badRequest('Two-factor authentication is not enabled on this account.');
+    }
+    const verified = await verifyAdminSecondFactor(user, {
+      totpCode: code || totpCode,
+      backupCode,
+      ipAddress,
+    });
+    if (!verified) {
+      await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA session verification code', ipAddress });
+      throw ApiError.unauthorized('Invalid two-factor authentication or backup code.');
+    }
+    const token = signAccessToken(user, { twoFactorVerified: true });
+    const safeUser = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      adminLevel: user.adminLevel || 'OWNER',
+      require2faSetup: false,
+      twoFactorEnabled: true,
+      twoFactorVerified: true,
+      phone: user.phone,
+      avatar: user.avatar,
+      status: user.status,
+      surveyorProfile: user.surveyorProfile || null,
+    };
+    return ApiResponse.success(res, { user: safeUser, token }, 'Two-factor verification successful.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const regenerateAdminBackupCodes = async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user?.twoFactorEnabled) {
+      throw ApiError.badRequest('Enable two-factor authentication before generating backup codes.');
+    }
+    const plaintextCodes = Array.from({ length: 10 }, () =>
+      `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+    );
+    const hashedCodes = plaintextCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex')
+    );
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { twoFactorBackupCodes: JSON.stringify(hashedCodes) },
+    });
+    return ApiResponse.success(res, { backupCodes: plaintextCodes }, 'Generated 10 new single-use backup codes.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const disableAdmin2fa = async (req, res, next) => {
+  try {
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { twoFactorEnabled: false, twoFactorSecret: null },
+    });
+    return ApiResponse.success(res, { twoFactorEnabled: false }, 'Two-factor authentication disabled.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const unlockLoginForEmail = async (req, res, next) => {
+  try {
+    const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw ApiError.badRequest('A valid email address is required.');
+    }
+
+    const clearedCount = await clearLoginLockoutForEmail(cleanEmail);
+    await recordAuthAudit({
+      userId: req.user?.id || null,
+      action: 'LOGIN_LOCKOUT_CLEARED',
+      details: `Admin cleared login rate-limit lockout for ${cleanEmail} (${clearedCount} entries)`,
+      ipAddress: getClientIp(req),
+    });
+
+    return ApiResponse.success(
+      res,
+      { email: cleanEmail, clearedEntries: clearedCount },
+      `Login lockout cleared for ${cleanEmail}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const logoutOtherSessions = async (req, res, next) => {
+  try {
+    const updated = await prisma.user.update({
+      where: { id: req.user.id },
+      data: { tokenVersion: { increment: 1 } },
+      include: { surveyorProfile: true },
+    });
+    const newToken = signAccessToken(updated);
+    await recordAuthAudit({
+      userId: updated.id,
+      action: 'LOGOUT_OTHER_SESSIONS',
+      details: 'All other active sessions invalidated via tokenVersion increment',
+      ipAddress: getClientIp(req),
+    });
+    return ApiResponse.success(res, { token: newToken }, 'All other sessions signed out.');
+  } catch (error) {
+    return next(error);
   }
 };

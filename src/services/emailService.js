@@ -1,6 +1,11 @@
 import { prisma } from '../config/db.js';
 import { Resend } from 'resend';
 import { env } from '../config/env.js';
+import { DEFAULT_COMPANY_CONFIG, getCompanyConfig } from '../config/companyConfig.js';
+import { sendViaProvider } from './emailProvider.js';
+import { getLogoUrl, renderEmailLogoHtml } from '../utils/emailLogo.js';
+
+export { getLogoUrl, renderEmailLogoHtml };
 
 const getFrontendBaseUrl = () => {
   const raw =
@@ -87,12 +92,10 @@ export const handleUnconfiguredOrFailedEmail = async ({
     simulated: true,
   };
 };
-const SENDER_EMAIL = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
-const ENQUIRY_INBOX = process.env.ENQUIRY_NOTIFICATION_EMAIL || env.ENQUIRY_NOTIFICATION_EMAIL || 'info@njspropertygroup.com';
+const SENDER_EMAIL = process.env.EMAIL_FROM || `${DEFAULT_COMPANY_CONFIG.companyName} <${DEFAULT_COMPANY_CONFIG.email}>`;
+const ENQUIRY_INBOX = process.env.ENQUIRY_NOTIFICATION_EMAIL || env.ENQUIRY_NOTIFICATION_EMAIL || DEFAULT_COMPANY_CONFIG.email;
 
-export const NJS_OFFICIAL_LOGO_URL =
-  process.env.NJS_LOGO_URL ||
-  'https://raw.githubusercontent.com/AKRITIKUSHWAHA/properitygroup/main/frontend/public/images/njs-official-logo.png';
+export const NJS_OFFICIAL_LOGO_URL = getLogoUrl();
 
 const escapeHtml = (value = '') =>
   String(value)
@@ -129,12 +132,17 @@ export const capitalizeName = (str) => {
     .join(' ');
 };
 
-export const buildEmailHeader = (title = 'NJS PROPERTY GROUP', subtitle = 'Independent RICS-Regulated Practice • Firm #084920') => `
+export const buildEmailHeader = (
+  title = DEFAULT_COMPANY_CONFIG.companyName.toUpperCase(),
+  subtitle = DEFAULT_COMPANY_CONFIG.ricsFirmNumber
+    ? `Independent RICS-Regulated Practice • Firm #${DEFAULT_COMPANY_CONFIG.ricsFirmNumber}`
+    : 'Independent RICS-Regulated Surveying Practice'
+) => `
   <div style="background: #ffffff; padding: 20px 26px; border-bottom: 1px solid #e2e8f0; text-align: left;">
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width: 100%; border-collapse: collapse;">
       <tr>
         <td align="left" style="vertical-align: middle; padding: 0;">
-          <img src="${NJS_OFFICIAL_LOGO_URL}" alt="NJS Property Group" width="220" style="width: 220px; max-width: 240px; height: auto; display: block; border: 0;" />
+          ${renderEmailLogoHtml({ width: 220, height: 73, companyName: DEFAULT_COMPANY_CONFIG.companyName })}
         </td>
         <td align="right" style="vertical-align: middle; padding: 0; text-align: right;">
           <div style="display: inline-block; font-size: 11px; font-weight: 700; color: #0B1F4D; background: #f8fafc; border: 1px solid #cbd5e1; padding: 6px 14px; border-radius: 6px; letter-spacing: 0.3px; white-space: nowrap;">
@@ -152,9 +160,9 @@ export const buildEmailHeader = (title = 'NJS PROPERTY GROUP', subtitle = 'Indep
 
 export const buildEmailFooter = () => `
   <div style="background: #f8fafc; padding: 18px 26px; text-align: center; font-size: 11.5px; color: #64748b; border-top: 1px solid #e2e8f0; line-height: 1.6;">
-    <div style="font-weight: 700; color: #0B1F4D; margin-bottom: 4px; font-size: 12px; line-height: 1.4;">NJS Property Group Ltd &bull; Independent Chartered Surveyors</div>
-    <div>Regulated by RICS &bull; Firm #084920 &bull; Phone: <a href="tel:03333052777" style="color: #0B1F4D; font-weight: 700; text-decoration: none;">0333 305 2777</a> &bull; Email: <a href="mailto:info@njspropertygroup.com" style="color: #2563EB; text-decoration: none;">info@njspropertygroup.com</a></div>
-    <div style="color: #94a3b8; font-size: 10.5px; margin-top: 6px;">&copy; ${new Date().getFullYear()} NJS Property Group Ltd. All rights reserved under UK Law.</div>
+    <div style="font-weight: 700; color: #0B1F4D; margin-bottom: 4px; font-size: 12px; line-height: 1.4;">${escapeHtml(DEFAULT_COMPANY_CONFIG.legalName)} &bull; Independent Surveying Practice</div>
+    <div>Regulated by RICS${DEFAULT_COMPANY_CONFIG.ricsFirmNumber ? ` &bull; Firm #${escapeHtml(DEFAULT_COMPANY_CONFIG.ricsFirmNumber)}` : ''} &bull; Phone: <a href="tel:${escapeHtml(DEFAULT_COMPANY_CONFIG.telephone)}" style="color: #0B1F4D; font-weight: 700; text-decoration: none;">${escapeHtml(DEFAULT_COMPANY_CONFIG.telephoneDisplay)}</a> &bull; Email: <a href="mailto:${escapeHtml(DEFAULT_COMPANY_CONFIG.email)}" style="color: #2563EB; text-decoration: none;">${escapeHtml(DEFAULT_COMPANY_CONFIG.email)}</a></div>
+    <div style="color: #94a3b8; font-size: 10.5px; margin-top: 6px;">&copy; ${new Date().getFullYear()} ${escapeHtml(DEFAULT_COMPANY_CONFIG.legalName)}. All rights reserved under UK Law.</div>
   </div>
 `;
 
@@ -293,7 +301,7 @@ export const sendWebsiteEnquiryNotificationEmail = async ({
                 <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 12px; padding: 14px 16px; margin: 18px 0;">
                   <strong style="color: #065f46; font-size: 13px; display: block; margin-bottom: 3px;">What Happens Next?</strong>
                   <p style="margin: 0; color: #047857; font-size: 13px; line-height: 1.5;">
-                    Our RICS chartered surveyors are reviewing historical sales records and physical property traits to calculate your bespoke, fixed-fee quotation. Your formal quotation proposal will be delivered directly to <strong>${escapeHtml(customerEmail)}</strong> within 24 business hours.
+                    Our RICS Registered Surveying Firm are reviewing historical sales records and physical property traits to calculate your bespoke, fixed-fee quotation. Your formal quotation proposal will be delivered directly to <strong>${escapeHtml(customerEmail)}</strong> within 24 business hours.
                   </p>
                 </div>
 
@@ -367,6 +375,8 @@ export const sendQuoteProposalEmail = async ({
   propertyAddress,
   quoteLink,
 }) => {
+  const company = await getCompanyConfig();
+  const vatSubtext = company.vatStatus === 'REGISTERED' ? '(inc. 20% UK VAT)' : company.vatStatus === 'NOT_REGISTERED' ? '(VAT not applicable)' : '';
   const cleanSurveyType = sanitizeSurveyStandard(surveyType) || 'RICS Home Survey';
   const formattedClientName = capitalizeName(clientName);
   const subject = `Your Formal RICS Survey Proposal: ${cleanSurveyType} — NJS Property Group`;
@@ -390,7 +400,7 @@ export const sendQuoteProposalEmail = async ({
             </tr>
             <tr>
               <td style="padding: 14px 0 6px 0; color: #475569; font-weight: 600; vertical-align: middle; width: 45%;">
-                Fixed Fee <span style="font-size: 11px; color: #64748b; font-weight: 400; display: block; margin-top: 2px;">(inc. 20% UK VAT)</span>
+                Fixed Fee ${vatSubtext ? `<span style="font-size: 11px; color: #64748b; font-weight: 400; display: block; margin-top: 2px;">${escapeHtml(vatSubtext)}</span>` : ''}
               </td>
               <td style="padding: 14px 0 6px 0; font-weight: 900; color: #059669; font-size: 18px; text-align: right; vertical-align: middle; width: 55%; white-space: nowrap;">£${escapeHtml(quoteAmount || '770.00')}</td>
             </tr>
@@ -404,7 +414,7 @@ export const sendQuoteProposalEmail = async ({
         </div>
 
         <p style="font-size: 12px; color: #64748b; margin-top: 24px; border-top: 1px solid #f1f5f9; padding-top: 16px;">
-          Need assistance? Our operations team is available at <strong>0333 305 2777</strong> or reply directly to this email.
+          Need assistance? Our operations team is available at <strong>${escapeHtml(company.phoneMain)}</strong> or reply directly to this email.
         </p>
       </div>
       
@@ -418,41 +428,13 @@ export const sendQuoteProposalEmail = async ({
 
   if (resend) {
     try {
-      // 1. Send client-facing formal proposal exclusively to Customer (NEVER cc admin on customer letters)
+      // 1. Send client-facing formal proposal exclusively to Customer (NEVER cc or email admin on quote dispatch)
       const response = await resend.emails.send({
         from: SENDER_EMAIL,
         to: [to],
         subject,
         html,
       });
-
-      // 2. Send distinct administrative operations record to Admin inbox (if recipient is not already admin)
-      if (to && to.toLowerCase() !== ENQUIRY_INBOX.toLowerCase()) {
-        await resend.emails.send({
-          from: SENDER_EMAIL,
-          to: [ENQUIRY_INBOX],
-          subject: `[PROPOSAL ISSUED] RICS Quotation Dispatched to ${clientName || 'Client'}: £${quoteAmount}`,
-          html: `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-              ${buildEmailHeader('NJS OPERATIONS — PROPOSAL ISSUED', 'Outbound Fee Quotation Dispatched')}
-              <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-                <p><strong>Operations Notice:</strong> A formal fee proposal has been dispatched to <strong>${escapeHtml(clientName || 'Client')}</strong>.</p>
-                <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
-                  <tr><td style="padding: 6px 0; color: #64748b; width: 40%;">Client:</td><td style="font-weight: 700; color: #0B1F4D;">${escapeHtml(clientName)} &lt;${escapeHtml(to)}&gt;</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Property:</td><td style="font-weight: 600;">${escapeHtml(propertyAddress || 'Subject Property')}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Survey Standard:</td><td>${escapeHtml(cleanSurveyType)}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Quoted Fee:</td><td style="font-weight: 800; color: #059669; font-size: 15px;">£${escapeHtml(quoteAmount || '770.00')}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Status:</td><td>Awaiting client review &amp; electronic acceptance</td></tr>
-                </table>
-                <div style="margin-top: 20px;">
-                  <a href="${getFrontendBaseUrl()}/admin/quotes" style="background: #0B1F4D; color: #ffffff; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">View Quotes in Admin Portal &rarr;</a>
-                </div>
-              </div>
-              ${buildEmailFooter()}
-            </div>
-          `,
-        }).catch((err) => console.warn('Admin proposal dispatch record notice:', err.message));
-      }
 
       if (response?.error) {
         console.error('[Resend Error] Quote proposal dispatch failed:', response.error);
@@ -498,11 +480,15 @@ export const sendInvoiceReceiptEmail = async ({
   paymentMethod = 'Online Card (Stripe)',
   propertyAddress,
 }) => {
+  const company = await getCompanyConfig();
+  const isVatReg = company.vatStatus === 'REGISTERED';
   const formattedClientName = capitalizeName(clientName);
-  const subject = `Payment Confirmation & Official VAT Receipt: ${invoiceRef} — NJS Property Group`;
+  const subject = isVatReg
+    ? `Payment Confirmation & Official VAT Receipt: ${invoiceRef} — ${company.companyName}`
+    : `Payment Confirmation & Official Receipt: ${invoiceRef} — ${company.companyName}`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP — OFFICIAL VAT RECEIPT', 'HMRC-Compliant Invoice Settlement')}
+      ${buildEmailHeader(isVatReg ? 'NJS PROPERTY GROUP — OFFICIAL VAT RECEIPT' : 'NJS PROPERTY GROUP — PAYMENT RECEIPT', isVatReg ? 'HMRC-Compliant Invoice Settlement' : 'Official Payment Settlement')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #059669; font-size: 18px; margin-top: 0;">✓ Payment Confirmed</h2>
         <p>Dear ${escapeHtml(formattedClientName)}, thank you for settling your survey invoice. Your payment has been received and verified.</p>
@@ -521,7 +507,7 @@ export const sendInvoiceReceiptEmail = async ({
                 : ''
             }
             <tr>
-              <td style="padding: 6px 0; color: #64748b;">Total Settled (inc. VAT):</td>
+              <td style="padding: 6px 0; color: #64748b;">Total Settled${isVatReg ? ' (inc. VAT)' : ''}:</td>
               <td style="padding: 6px 0; font-weight: 900; color: #059669; font-size: 15px; text-align: right;">£${escapeHtml(amount)}</td>
             </tr>
             <tr>
@@ -530,7 +516,7 @@ export const sendInvoiceReceiptEmail = async ({
             </tr>
           </table>
         </div>
-        <p style="font-size: 13px; color: #334155;"><strong>Payment received. Next: choose your inspection date</strong> to allocate your chartered surveyor and schedule on-site attendance. You can also download your official HMRC 20% VAT receipt directly from your Customer Portal.</p>
+        <p style="font-size: 13px; color: #334155;"><strong>Payment received. Next: choose your inspection date</strong> to allocate your chartered surveyor and schedule on-site attendance. You can also download your ${isVatReg ? 'official HMRC 20% VAT receipt' : 'official payment receipt'} directly from your Customer Portal.</p>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${getFrontendBaseUrl()}/customer/my-bookings" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">Choose Inspection Date &rarr;</a>
         </div>
@@ -1411,26 +1397,27 @@ export const sendAdminReplyToClientNotificationEmail = async ({
   to,
   clientName,
   adminSenderName = 'NJS Operations Desk',
-  messageSnippet,
+  conversationId = null,
+  jobReference = null,
 }) => {
   const formattedClientName = capitalizeName(clientName);
   const formattedAdminName = capitalizeName(adminSenderName);
-  const subject = `New Message from NJS Property Group regarding your Survey`;
+  const subject = jobReference
+    ? `New Message from NJS Property Group (${jobReference})`
+    : 'New Message from NJS Property Group regarding your Survey';
+  const portalUrl = `${getFrontendBaseUrl()}/customer/messages${conversationId ? `?conversationId=${encodeURIComponent(String(conversationId))}` : ''}`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP', 'RICS Regulated Surveying Practice • Message Update')}
+      ${buildEmailHeader('NJS PROPERTY GROUP', 'RICS Regulated Surveying Practice • Secure Message Update')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <p style="margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</p>
-        <p>You have received a new reply from <strong>${escapeHtml(formattedAdminName)}</strong> regarding your survey instruction.</p>
-
-        <div style="background: #f8fafc; border-left: 4px solid #059669; padding: 16px; border-radius: 8px; margin: 20px 0; color: #0f172a;">
-          <p style="margin: 0; white-space: pre-wrap; font-size: 14px;">"${escapeHtml(messageSnippet)}"</p>
-        </div>
+        <p>You have received a new message from <strong>${escapeHtml(formattedAdminName)}</strong>${jobReference ? ` regarding survey reference <strong>${escapeHtml(jobReference)}</strong>` : ' regarding your survey instruction'}.</p>
+        <p style="color: #475569;">For your security and privacy, please sign in to the NJS Client Portal to view and reply to this message.</p>
 
         <div style="margin-top: 24px; text-align: left;">
-          <a href="${getFrontendBaseUrl()}/customer/messages" 
+          <a href="${escapeHtml(portalUrl)}" 
              style="display: inline-block; background: #0B1F4D; color: #ffffff; font-weight: 700; text-decoration: none; padding: 12px 24px; border-radius: 10px; font-size: 13px;">
-            Open Client Messages &amp; Reply &rarr;
+            View Message in Client Portal &rarr;
           </a>
         </div>
       </div>
@@ -1438,50 +1425,39 @@ export const sendAdminReplyToClientNotificationEmail = async ({
     </div>
   `;
 
-  const resend = getResend();
-  if (resend) {
-    try {
-      const res = await resend.emails.send({
-        from: SENDER_EMAIL,
-        to: [to],
-        subject,
-        html,
-      });
-      if (res?.error) {
-        console.error('[Resend Error] Admin reply notification failed:', res.error);
-        return await handleUnconfiguredOrFailedEmail({
-          to,
-          subject,
-          html,
-          error: res.error.message || String(res.error),
-        });
-      }
-
-      return {
-        success: true,
-        emailSent: true,
-        messageId: res.id,
-        error: null,
-        provider: 'resend_live',
-        simulated: false,
-      };
-    } catch (err) {
-      console.error('[Resend Exception] sendAdminReplyToClientNotificationEmail error:', err.message);
+  try {
+    const result = await sendViaProvider({
+      from: SENDER_EMAIL,
+      to: [to],
+      subject,
+      html,
+    });
+    if (!result.success) {
       return await handleUnconfiguredOrFailedEmail({
         to,
         subject,
         html,
-        error: err.message,
+        error: result.error,
+        isUnconfigured: result.provider === 'not_configured',
       });
     }
+    return {
+      success: true,
+      emailSent: true,
+      messageId: result.messageId,
+      error: null,
+      provider: result.provider,
+      simulated: false,
+    };
+  } catch (err) {
+    console.error('[Email Provider Exception] sendAdminReplyToClientNotificationEmail error:', err.message);
+    return await handleUnconfiguredOrFailedEmail({
+      to,
+      subject,
+      html,
+      error: err.message,
+    });
   }
-
-  return await handleUnconfiguredOrFailedEmail({
-    to,
-    subject,
-    html,
-    isUnconfigured: true,
-  });
 };
 
 /**
@@ -1570,6 +1546,40 @@ export const sendSupportTicketNotificationEmail = async ({
       html,
       error: err?.message || String(err),
     });
+  }
+};
+
+export const sendPasswordResetEmail = async ({ to, clientName, resetUrl }) => {
+  const cleanName = capitalizeName(clientName || 'Valued User');
+  const subject = 'Reset Your Password — NJS Property Group';
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
+      ${buildEmailHeader('NJS PROPERTY GROUP — SECURITY', 'Password Reset Request')}
+      <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Dear ${escapeHtml(cleanName)},</h2>
+        <p>We received a request to reset the password for your NJS Property Group account. Click the button below to choose a new password. This link expires in <strong>60 minutes</strong> and can only be used once.</p>
+        <div style="margin: 24px 0; text-align: center;">
+          <a href="${escapeHtml(resetUrl)}" style="background: #0B1F4D; color: #ffffff; padding: 13px 28px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 14px;">Reset Password &rarr;</a>
+        </div>
+        <p style="font-size: 12px; color: #64748b;">If you did not request a password reset, you can safely ignore this email — your password will remain unchanged.</p>
+      </div>
+      ${buildEmailFooter()}
+    </div>
+  `;
+
+  const resend = getResend();
+  const SENDER_EMAIL = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
+  if (!resend) {
+    return await handleUnconfiguredOrFailedEmail({ to, subject, html, error: 'RESEND_API_KEY missing or invalid' });
+  }
+  try {
+    const response = await resend.emails.send({ from: SENDER_EMAIL, to: [to], subject, html });
+    if (response?.error) {
+      return await handleUnconfiguredOrFailedEmail({ to, subject, html, error: response.error.message || String(response.error) });
+    }
+    return { success: true, emailSent: true, messageId: response?.data?.id || response?.id, error: null };
+  } catch (err) {
+    return await handleUnconfiguredOrFailedEmail({ to, subject, html, error: err.message });
   }
 };
 

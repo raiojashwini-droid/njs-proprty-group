@@ -1,67 +1,94 @@
-import Stripe from 'stripe';
 import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
-import { sendInvoiceReceiptEmail } from '../../services/emailService.js';
+import { notifyAdmins } from '../../services/adminNotificationService.js';
+import { CUSTOMER_JOB_SELECT, toCustomerInvoiceDTO } from '../../utils/dto.js';
+import {
+  generateUniquePaymentReference,
+  getBankDetails,
+} from '../../utils/bankDetails.js';
 
 /**
  * Customer Menu 8: Invoices & Payments (/customer/invoices-and-payments)
+ * Bank Transfer (BACS) Only — No Stripe/Card Payments.
  */
 export const getCustomerInvoices = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const userEmail = req.user.email;
 
-    const invoices = await prisma.invoice.findMany({
-      where: {
-        OR: [
-          { job: { clientId: userId } },
-          { job: { clientEmail: userEmail } },
-          { clientEmail: userEmail },
-        ],
-      },
-      include: {
-        job: {
-          select: {
-            id: true,
-            reference: true,
-            propertyAddress: true,
-            serviceType: true,
-            stage: true,
+    const [invoices, bankDetails] = await Promise.all([
+      prisma.invoice.findMany({
+        where: {
+          job: { clientId: userId },
+        },
+        include: {
+          job: {
+            select: CUSTOMER_JOB_SELECT,
           },
         },
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+        orderBy: { createdAt: 'desc' },
+      }),
+      getBankDetails(),
+    ]);
 
-    const mappedInvoices = invoices.map((inv) => {
-      const isJobPaid = ['PAID', 'BOOKED', 'PREPARING_REPORT', 'COMPLETE'].includes(inv.job?.stage);
-      return {
-        ...inv,
-        status: isJobPaid ? 'PAID' : inv.status,
-      };
-    });
+    const mappedInvoices = [];
+    for (const inv of invoices) {
+      let ref = inv.bacsReference;
+      if (!ref) {
+        ref = generateUniquePaymentReference(inv.job?.reference || inv.invoiceNumber);
+        await prisma.invoice.update({
+          where: { id: inv.id },
+          data: { bacsReference: ref },
+        }).catch(() => {});
+      }
+      const isJobPaid = ['PAID', 'BOOKED', 'INSPECTED', 'DRAFTING', 'QA_REVIEW', 'COMPLETE'].includes(inv.job?.stage);
+      const dto = toCustomerInvoiceDTO({ ...inv, bacsReference: ref });
+      mappedInvoices.push({
+        ...dto,
+        status: isJobPaid ? 'PAID' : dto.status,
+        paymentReference: ref,
+        bankDetails,
+      });
+    }
 
-    return ApiResponse.success(res, { invoices: mappedInvoices, total: mappedInvoices.length });
+    return ApiResponse.success(res, {
+      invoices: mappedInvoices,
+      total: mappedInvoices.length,
+      bankDetails,
+    });
   } catch (error) {
     next(error);
   }
 };
 
+/**
+ * Customer "I have made a bank transfer" claim endpoint.
+ * Sets InvoiceStatus = CLAIMED, records a Payment row (status: CLAIMED),
+ * optionally links a PAYMENT_PROOF Document, and notifies Admin.
+ * NEVER marks an invoice or job as PAID.
+ */
 export const payInvoiceWithCard = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { paymentMethod, stripePaymentIntentId, property, clientName: bodyClientName } = req.body;
+    const {
+      paymentMethod,
+      bacsReference,
+      proofDocumentId,
+      clientName: bodyClientName,
+    } = req.body || {};
     const invoiceId = parseInt(id, 10);
     const userId = req.user?.id;
-    const userEmail = (req.user?.email || '').toLowerCase().trim();
     const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
 
     if (isNaN(invoiceId) || invoiceId <= 0) {
       throw ApiError.badRequest('Invalid invoice ID.');
     }
 
-    // 1. Strict Invoice Lookup by integer ID with job and terms
+    const methodUpper = String(paymentMethod || 'BACS').toUpperCase().trim();
+    if (methodUpper === 'CARD' || methodUpper === 'STRIPE' || methodUpper === 'STRIPE_CARD') {
+      throw ApiError.badRequest('Online card payments are disabled. Please pay via Bank Transfer (BACS) only.');
+    }
+
     const invoice = await prisma.invoice.findUnique({
       where: { id: invoiceId },
       include: {
@@ -75,259 +102,116 @@ export const payInvoiceWithCard = async (req, res, next) => {
       throw ApiError.notFound('Invoice not found.');
     }
 
-    // Ownership check: invoice.job.clientId or clientEmail == req.user or admin
-    const isOwner =
-      (invoice.job?.clientId && invoice.job.clientId === userId) ||
-      (userEmail && invoice.clientEmail?.toLowerCase() === userEmail) ||
-      (userEmail && invoice.job?.clientEmail?.toLowerCase() === userEmail);
-
+    const isOwner = Boolean(invoice.job?.clientId && invoice.job.clientId === userId);
     if (!isOwner && !isAdmin) {
       throw ApiError.forbidden('You do not have permission to pay or modify this invoice.');
     }
 
-    // 2. Pre-conditions: Terms signed and Invoice status PENDING
     const termsSigned = Boolean(invoice.job?.terms?.some((t) => t.signed));
     if (!termsSigned) {
-      throw ApiError.badRequest('Terms of Engagement must be digitally signed before settling payment.');
+      throw ApiError.badRequest('Terms of Engagement must be digitally signed before submitting a bank transfer.');
     }
 
     if (invoice.status === 'PAID') {
       throw ApiError.badRequest('Invoice has already been settled and paid.');
     }
 
-    if (invoice.status !== 'PENDING') {
-      throw ApiError.badRequest(`Invoice cannot be paid because its current status is ${invoice.status}.`);
+    if (!['PENDING', 'CLAIMED'].includes(invoice.status)) {
+      throw ApiError.badRequest(`Invoice cannot be claimed because its current status is ${invoice.status}.`);
     }
 
-    const clientDisplayName = bodyClientName || req.user?.name || invoice.clientName || invoice.job?.clientName || 'Valued Client';
-    const resolvedProperty = property || invoice.job?.propertyAddress || 'Subject Property';
-
-    // 4. Bank transfer (BACS): customer submits "I have transferred" request
-    const isBacs =
-      (paymentMethod && (
-        paymentMethod.toLowerCase().includes('bacs') ||
-        paymentMethod.toLowerCase().includes('bank') ||
-        paymentMethod.toLowerCase().includes('transfer')
-      )) ||
-      Boolean(req.body.transferReference) ||
-      Boolean(req.body.bacsReference);
-
-    if (isBacs) {
-      const ref = (req.body.transferReference || req.body.bacsReference || `BACS-CLAIM-${Date.now()}`).trim();
-
-      const updatedInvoice = await prisma.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: 'PENDING',
-          paymentMethod: 'BACS_TRANSFER_CLAIMED',
-          bacsReference: ref,
-        },
-        include: { job: true },
-      });
-
-      // Notify ADMIN to verify payment
-      await prisma.notification.create({
-        data: {
-          role: 'ADMIN',
-          title: `Verify BACS Payment - ${invoice.invoiceNumber}`,
-          desc: `Customer ${clientDisplayName} submitted a bank transfer payment claim of £${invoice.total.toFixed(2)} for invoice ${invoice.invoiceNumber} (Ref: ${ref}). Please verify and reconcile in Finance.`,
-          type: 'PAYMENT',
-          amount: `£${invoice.total.toFixed(2)}`,
-          link: '/admin/finance/invoices',
-        },
-      }).catch((err) => console.error('[Notification admin error]:', err.message));
-
-      if (userId) {
-        await prisma.notification.create({
-          data: {
-            userId,
-            role: 'CUSTOMER',
-            title: `Bank Transfer Claim Logged - £${invoice.total.toFixed(2)}`,
-            desc: `Your transfer reference ${ref} for invoice ${invoice.invoiceNumber} has been logged. Our accounts team will verify and issue the receipt shortly.`,
-            type: 'PAYMENT',
-            amount: `£${invoice.total.toFixed(2)}`,
-            link: '/customer/invoices-and-payments',
-          },
-        }).catch(async (err) => {
-          console.error('[Customer BACS Claim Notification error]:', err.message);
-          if (invoice.jobId) {
-            await prisma.auditLog.create({
-              data: {
-                jobId: invoice.jobId,
-                userId,
-                action: 'NOTIFICATION_DISPATCH_FAILED',
-                details: `Failed to dispatch customer BACS notification: ${err.message}`,
-              },
-            }).catch((ae) => console.error('[AuditLog fallback error]:', ae.message));
-          }
-        });
+    let validProofDocId = null;
+    if (proofDocumentId !== undefined && proofDocumentId !== null && proofDocumentId !== '') {
+      const parsedProofId = parseInt(proofDocumentId, 10);
+      if (Number.isNaN(parsedProofId)) {
+        throw ApiError.badRequest('Invalid proofDocumentId');
       }
-
-      return ApiResponse.success(
-        res,
-        {
-          invoice: updatedInvoice,
-          paymentClaimed: true,
-          status: 'PENDING',
-        },
-        'Bank transfer claim logged. Awaiting admin verification.'
-      );
-    }
-
-    // 3. Card payment: Server-side Stripe PaymentIntent verification
-    if (!stripePaymentIntentId) {
-      throw ApiError.badRequest('Stripe Payment Intent ID is required for card payments.');
-    }
-
-    const stripeSecretKey = process.env.STRIPE_SECRET_KEY;
-    if (!stripeSecretKey || !stripeSecretKey.startsWith('sk_')) {
-      throw ApiError.badRequest('Stripe not configured. Online card payments are currently disabled.');
-    }
-
-    const stripe = new Stripe(stripeSecretKey);
-    let paymentIntent;
-    try {
-      paymentIntent = await stripe.paymentIntents.retrieve(stripePaymentIntentId);
-    } catch (stripeErr) {
-      throw ApiError.badRequest(`Stripe verification failed: ${stripeErr.message}`);
-    }
-
-    if (paymentIntent.status !== 'succeeded') {
-      throw ApiError.badRequest(`Payment not completed. Stripe status: ${paymentIntent.status}`);
-    }
-
-    const expectedAmountInPence = Math.round(invoice.total * 100);
-    if (paymentIntent.amount !== expectedAmountInPence) {
-      throw ApiError.badRequest(
-        `Payment amount mismatch. Expected £${invoice.total.toFixed(2)} (${expectedAmountInPence}p), received ${paymentIntent.amount}p.`
-      );
-    }
-
-    if (paymentIntent.currency.toLowerCase() !== 'gbp') {
-      throw ApiError.badRequest(
-        `Payment currency mismatch. Expected GBP, received ${paymentIntent.currency.toUpperCase()}.`
-      );
-    }
-
-    // 6. Transactional atomic update: Invoice PAID + Job stage PAID
-    const transactionOperations = [
-      prisma.invoice.update({
-        where: { id: invoice.id },
-        data: {
-          status: 'PAID',
-          paymentMethod: 'STRIPE_CARD',
-          stripePaymentIntentId: paymentIntent.id,
-          paidAt: new Date(),
-        },
-        include: { job: true },
-      }),
-    ];
-
-    if (invoice.jobId) {
-      transactionOperations.push(
-        prisma.job.update({
-          where: { id: invoice.jobId },
-          data: { stage: 'PAID' },
-        })
-      );
-    }
-
-    const [updatedInvoice] = await prisma.$transaction(transactionOperations);
-
-    // Dispatch Official HMRC-compliant VAT Receipt Email to Customer & CC Admin
-    let emailSent = false;
-    let emailError = null;
-    const recipientEmail = invoice.clientEmail || invoice.job?.clientEmail || userEmail;
-
-    if (recipientEmail && recipientEmail.includes('@')) {
-      try {
-        const emailRes = await sendInvoiceReceiptEmail({
-          to: recipientEmail,
-          clientName: clientDisplayName,
-          invoiceRef: updatedInvoice.invoiceNumber,
-          amount: updatedInvoice.total.toFixed(2),
-          paymentMethod: 'STRIPE_CARD',
-          propertyAddress: resolvedProperty,
-        });
-        emailSent = Boolean(emailRes?.success);
-        emailError = emailRes?.error || null;
-      } catch (emailErr) {
-        console.error('[sendInvoiceReceiptEmail] error:', emailErr.message);
-        emailError = emailErr.message;
-      }
-    }
-
-    // In-App Notifications for Customer & Admin
-    const targetJobId = updatedInvoice.jobId || invoice.jobId;
-
-    // Deduplicated Admin notification: single notification per job
-    if (targetJobId) {
-      const existingAdminNotif = await prisma.notification.findFirst({
+      const proofDoc = await prisma.document.findFirst({
         where: {
-          role: 'ADMIN',
-          type: 'READY_TO_BOOK',
-          link: `/admin/jobs/${targetJobId}`,
+          id: parsedProofId,
+          jobId: invoice.jobId,
+          type: 'PAYMENT_PROOF',
         },
       });
-
-      if (!existingAdminNotif) {
-        await prisma.notification.create({
-          data: {
-            role: 'ADMIN',
-            title: `Payment Received - Ready to Book (£${updatedInvoice.total.toFixed(2)})`,
-            desc: `Payment received, ${clientDisplayName}, ${resolvedProperty}, £${updatedInvoice.total.toFixed(2)}. Assign surveyor and book inspection.`,
-            type: 'READY_TO_BOOK',
-            amount: `£${updatedInvoice.total.toFixed(2)}`,
-            link: `/admin/jobs/${targetJobId}`,
-          },
-        }).catch(async (err) => {
-          console.error('[Admin ReadyToBook Notification error]:', err.message);
-          await prisma.auditLog.create({
-            data: {
-              jobId: targetJobId,
-              userId: userId || null,
-              action: 'NOTIFICATION_DISPATCH_FAILED',
-              details: `Failed to dispatch admin ReadyToBook notification: ${err.message}`,
-            },
-          }).catch((ae) => console.error('[AuditLog fallback error]:', ae.message));
-        });
+      if (!proofDoc) {
+        throw ApiError.badRequest('Payment proof document not found for this job.');
       }
+      validProofDocId = proofDoc.id;
     }
 
-    // Customer notification: "Payment received. Next: choose your inspection date" link /customer/my-bookings
+    const clientDisplayName =
+      bodyClientName || req.user?.name || invoice.clientName || invoice.job?.clientName || 'Valued Client';
+    const ref =
+      bacsReference ||
+      invoice.bacsReference ||
+      generateUniquePaymentReference(invoice.job?.reference || invoice.invoiceNumber);
+
+    const updatedInvoice = await prisma.invoice.update({
+      where: { id: invoice.id },
+      data: {
+        status: 'CLAIMED',
+        paymentMethod: 'BACS_TRANSFER_CLAIMED',
+        bacsReference: ref,
+      },
+      include: { job: true },
+    });
+
+    const paymentRecord = await prisma.payment.create({
+      data: {
+        invoiceId: invoice.id,
+        amount: invoice.total,
+        date: new Date(),
+        reference: ref,
+        method: 'BACS_TRANSFER',
+        recordedById: userId || null,
+        proofDocumentId: validProofDocId,
+        status: 'CLAIMED',
+        notes: 'Customer submitted "I have made a bank transfer" claim.',
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: invoice.jobId,
+        userId: userId || null,
+        action: 'BACS_PAYMENT_CLAIMED',
+        details: `Customer ${clientDisplayName} claimed bank transfer of £${Number(invoice.total).toFixed(2)} (Ref: ${ref}). Status set to CLAIMED.`,
+      },
+    }).catch(() => {});
+
+    await notifyAdmins('PAYMENT', {
+      customerName: clientDisplayName,
+      jobReference: invoice.job?.reference || invoice.invoiceNumber,
+      amount: `£${Number(invoice.total).toFixed(2)}`,
+      title: `Verify Bank Transfer - ${invoice.invoiceNumber}`,
+      summary: `Customer ${clientDisplayName} submitted a bank transfer claim of £${Number(invoice.total).toFixed(2)} for ${invoice.invoiceNumber} (Ref: ${ref}). Please verify funds in Finance.`,
+      link: '/admin/finance/invoices',
+    }).catch((err) => console.error('[Notification admin error]:', err.message));
+
     if (userId) {
       await prisma.notification.create({
         data: {
           userId,
           role: 'CUSTOMER',
-          title: 'Payment Received',
-          desc: 'Payment received. Next: choose your inspection date',
+          title: `Bank Transfer Claim Logged - £${Number(invoice.total).toFixed(2)}`,
+          desc: `Your transfer reference ${ref} for invoice ${invoice.invoiceNumber} has been logged. Our accounts team will verify funds and issue your receipt shortly.`,
           type: 'PAYMENT',
-          amount: `£${updatedInvoice.total.toFixed(2)}`,
-          link: '/customer/my-bookings',
+          amount: `£${Number(invoice.total).toFixed(2)}`,
+          link: '/customer/invoices-and-payments',
         },
-      }).catch(async (err) => {
-        console.error('[Customer Payment Notification error]:', err.message);
-        if (targetJobId) {
-          await prisma.auditLog.create({
-            data: {
-              jobId: targetJobId,
-              userId,
-              action: 'NOTIFICATION_DISPATCH_FAILED',
-              details: `Failed to dispatch customer payment notification: ${err.message}`,
-            },
-          }).catch((ae) => console.error('[AuditLog fallback error]:', ae.message));
-        }
-      });
+      }).catch((err) => console.error('[Notification customer error]:', err.message));
     }
 
     return ApiResponse.success(
       res,
-      { invoice: updatedInvoice, emailSent, emailError },
-      'Payment settled successfully. Your UK 20% VAT receipt has been issued.'
+      {
+        invoice: toCustomerInvoiceDTO(updatedInvoice),
+        payment: paymentRecord,
+        awaitingAdminVerification: true,
+      },
+      'Bank transfer claim submitted. Accounts team will verify receipt of funds shortly.'
     );
   } catch (error) {
     next(error);
   }
 };
-

@@ -1,26 +1,33 @@
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import { buildDocumentDownloadUrl } from '../../utils/fileStorage.js';
+import {
+  CUSTOMER_SURVEYOR_SELECT,
+  getCustomerOwnerFilter,
+  toCustomerSurveyorDTO,
+} from '../../utils/dto.js';
 
 /**
  * Customer Menu 9: My Reports (/customer/reports)
+ * Returns ONLY RELEASED final reports belonging to the authenticated customer.
+ * Never falls back to trusting legacy Job.reportPdfUrl.
  */
 export const getCustomerReports = async (req, res, next) => {
   try {
-    const userId = req.user?.id;
-    const userEmail = (req.user?.email || '').toLowerCase().trim();
-    const userName = req.user?.name || 'Valued Client';
-
-    const reports = await prisma.job.findMany({
+    const rawReports = await prisma.job.findMany({
       where: {
-        OR: [
-          ...(userId ? [{ clientId: userId }] : []),
-          ...(userEmail ? [{ clientEmail: userEmail }] : []),
-        ],
-        // Customer only sees report after QA approval: stage must be COMPLETE
-        // and report PDF must exist and QA must be approved.
+        ...getCustomerOwnerFilter(req.user),
         stage: 'COMPLETE',
-        reportPdfUrl: { not: null },
         qaApprovedAt: { not: null },
+        reportVersions: {
+          some: {
+            status: 'RELEASED',
+            document: {
+              visibleToCustomer: true,
+              type: 'REPORT_FINAL',
+            },
+          },
+        },
       },
       select: {
         id: true,
@@ -30,14 +37,53 @@ export const getCustomerReports = async (req, res, next) => {
         postcode: true,
         stage: true,
         inspectionDate: true,
-        reportPdfUrl: true,
         reportGeneratedAt: true,
         qaApprovedAt: true,
         surveyor: {
-          select: { name: true, surveyorProfile: true },
+          select: CUSTOMER_SURVEYOR_SELECT,
+        },
+        reportVersions: {
+          where: {
+            status: 'RELEASED',
+            document: {
+              visibleToCustomer: true,
+              type: 'REPORT_FINAL',
+            },
+          },
+          select: {
+            id: true,
+            version: true,
+            releasedAt: true,
+            document: {
+              select: { id: true, originalName: true, size: true, createdAt: true },
+            },
+          },
+          orderBy: { version: 'desc' },
+          take: 1,
         },
       },
       orderBy: { createdAt: 'desc' },
+    });
+
+    const reports = rawReports.map((r) => {
+      const releasedVersion = r.reportVersions?.[0] || null;
+      const doc = releasedVersion?.document || null;
+      return {
+        id: r.id,
+        reference: r.reference,
+        serviceType: r.serviceType,
+        propertyAddress: r.propertyAddress,
+        postcode: r.postcode,
+        stage: r.stage,
+        inspectionDate: r.inspectionDate,
+        reportGeneratedAt: r.reportGeneratedAt,
+        qaApprovedAt: r.qaApprovedAt,
+        surveyor: toCustomerSurveyorDTO(r.surveyor),
+        version: releasedVersion?.version || null,
+        releasedAt: releasedVersion?.releasedAt || r.qaApprovedAt,
+        documentId: doc ? doc.id : null,
+        reportPdfUrl: doc ? buildDocumentDownloadUrl(doc.id) : null,
+      };
     });
 
     return ApiResponse.success(res, { reports, total: reports.length });

@@ -61,7 +61,7 @@ async function cleanDatabase() {
         data: {
           userId: s.id,
           accreditation: 'MRICS',
-          ricsNumber: 'RICS-089421',
+          ricsNumber: '',
           piiPolicyNumber: 'PII-UK-2026-88',
           piiExpiryDate: new Date('2027-12-31'),
           piiValidated: true,

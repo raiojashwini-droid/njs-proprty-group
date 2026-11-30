@@ -32,7 +32,7 @@ export const getInvoices = async (req, res, next) => {
 export const recordPayment = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { paymentMethod = 'BACS_TRANSFER', bacsReference, stripePaymentIntentId } = req.body;
+    const { paymentMethod = 'BACS_TRANSFER', bacsReference } = req.body;
     const invoiceId = parseInt(id);
 
     const invoice = await prisma.invoice.findUnique({
@@ -54,7 +54,6 @@ export const recordPayment = async (req, res, next) => {
         status: 'PAID',
         paymentMethod,
         bacsReference,
-        stripePaymentIntentId,
         paidAt: new Date(),
       },
     });

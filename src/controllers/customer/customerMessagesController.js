@@ -5,6 +5,7 @@ import {
   sendClientMessageToAdminNotificationEmail,
   sendAdminReplyToClientNotificationEmail,
 } from '../../services/emailService.js';
+import { notifyAdmins } from '../../services/adminNotificationService.js';
 import { checkIsUserOnline, getUserLastSeen } from '../../services/userPresenceService.js';
 
 /**
@@ -359,7 +360,7 @@ export const getCustomerMessages = async (req, res, next) => {
  */
 export const sendCustomerMessage = async (req, res, next) => {
   try {
-    const { content, conversationId: reqConvId } = req.body;
+    const { content, conversationId: reqConvId, jobId } = req.body;
     const userId = req.user.id;
     const userRole = (req.user.role || 'CUSTOMER').toUpperCase();
 
@@ -399,23 +400,24 @@ export const sendCustomerMessage = async (req, res, next) => {
     // ========================================================
     // POINT 9 NOTIFICATIONS DISPATCH ENGINE
     // ========================================================
-    if (userRole === 'CUSTOMER' || userRole === 'SURVEYOR') {
-      // 1. Gmail Alert to Admin Team (Natasha / info@njspropertygroup.com)
-      sendClientMessageToAdminNotificationEmail({
-        clientName: req.user.name || (userRole === 'SURVEYOR' ? 'Assigned Surveyor' : 'Client'),
-        clientEmail: req.user.email || 'customer@njspropertygroup.com',
-        messageContent: content.trim(),
-        conversationId,
-      }).catch((err) =>
-        console.error('[sendClientMessageToAdminNotificationEmail] error:', err.message)
-      );
-
-      // 2. In-App Notification for Admin Team
+    if (userRole === 'CUSTOMER') {
+      // Central 5-event admin notification (1 email to operations_email + 1 in-app notification)
+      notifyAdmins('CUSTOMER_MESSAGE', {
+        customerName: req.user.name || 'Client',
+        jobReference: jobId ? `JOB-${jobId}` : conversationId,
+        summary:
+          content.trim().length > 140
+            ? `${content.trim().slice(0, 140)}...`
+            : content.trim(),
+        link: `/admin/messages?conversationId=${encodeURIComponent(conversationId)}`,
+      }).catch((err) => console.error('[notifyAdmins CUSTOMER_MESSAGE] error:', err.message));
+    } else if (userRole === 'SURVEYOR') {
+      // Surveyor message: in-app notice only
       prisma.notification
         .create({
           data: {
             role: 'ADMIN',
-            title: `New Message from ${req.user.name || (userRole === 'SURVEYOR' ? 'Surveyor' : 'Client')}`,
+            title: `New Message from ${req.user.name || 'Surveyor'}`,
             desc:
               content.trim().length > 140
                 ? `${content.trim().slice(0, 140)}...`

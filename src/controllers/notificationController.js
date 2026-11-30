@@ -145,8 +145,37 @@ export const getNotifications = async (req, res, next) => {
 
     const userCreatedAt = user.createdAt ? new Date(user.createdAt) : null;
 
+    // Load per-user clear timestamps & dismissed synthesized IDs from UserPreference
+    let clearedBeforeByCat = {};
+    let dismissedLiveIds = new Set();
+    try {
+      const prefKeys = [
+        'notification_cleared_before_all',
+        'notification_cleared_before_surveys',
+        'notification_cleared_before_finance',
+        'notification_cleared_before_messages',
+        'notification_dismissed_live_ids',
+      ];
+      const prefs = await prisma.userPreference.findMany({
+        where: { userId: user.id, scope: 'NOTIFICATIONS', name: { in: prefKeys } },
+      });
+      for (const p of prefs) {
+        const val = p.filtersJson?.value;
+        if (p.name === 'notification_dismissed_live_ids' && Array.isArray(val)) {
+          dismissedLiveIds = new Set(val.map(String));
+        } else if (val) {
+          const cat = p.name.replace('notification_cleared_before_', '');
+          const ts = new Date(val).getTime();
+          if (!isNaN(ts)) clearedBeforeByCat[cat] = ts;
+        }
+      }
+    } catch {
+      // ignore preference read error
+    }
+
     const notifications = await prisma.notification.findMany({
       where: {
+        dismissedAt: null,
         OR: [
           { userId: { in: userIds } },
           // Admin receives admin broadcast & unassigned operational alerts
@@ -798,6 +827,21 @@ export const getNotifications = async (req, res, next) => {
       }));
     }
 
+    // Filter out synthesized live/msg notifications cleared by this user or dismissed individually
+    formatted = formatted.filter((n) => {
+      if (dismissedLiveIds.has(String(n.id))) return false;
+      const isSynthesized = typeof n.id === 'string' && (n.id.startsWith('live-') || n.id.startsWith('msg-'));
+      if (!isSynthesized) return true;
+      const ts = n.createdAt ? new Date(n.createdAt).getTime() : 0;
+      if (!ts) return true;
+      if (clearedBeforeByCat.all && ts <= clearedBeforeByCat.all) return false;
+      const t = (n.type || '').toLowerCase();
+      if (clearedBeforeByCat.messages && t === 'message' && ts <= clearedBeforeByCat.messages) return false;
+      if (clearedBeforeByCat.surveys && (t === 'booking' || t === 'inspection' || t === 'report') && ts <= clearedBeforeByCat.surveys) return false;
+      if (clearedBeforeByCat.finance && (t === 'quote' || t === 'enquiry' || t === 'terms' || t === 'payment') && ts <= clearedBeforeByCat.finance) return false;
+      return true;
+    });
+
     // Sort all notifications by timestamp descending so newest real action is always on top
     formatted.sort((a, b) => {
       const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
@@ -1013,9 +1057,172 @@ export const createNotification = async (req, res, next) => {
   }
 };
 
+const CATEGORY_TYPES = {
+  surveys: ['booking', 'inspection', 'report'],
+  finance: ['quote', 'enquiry', 'terms', 'payment'],
+  messages: ['message'],
+};
+
+/**
+ * PATCH /api/v1/notifications/clear
+ * Soft-clear notifications for the current user (optionally scoped to a category tab).
+ * Never deletes AuditLog / ActivityEvent / other users' notifications.
+ */
+export const clearNotifications = async (req, res, next) => {
+  try {
+    const user = req.user;
+    const rawCat = String(req.body?.category || 'all').toLowerCase().trim();
+    const category = ['all', 'surveys', 'finance', 'messages'].includes(rawCat) ? rawCat : 'all';
+    const types = CATEGORY_TYPES[category] || null;
+    const now = new Date();
+
+    const userRole = (user.role || 'CUSTOMER').toUpperCase();
+    const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+    const isSurveyor = userRole === 'SURVEYOR';
+
+    const ownerFilter = {
+      OR: [
+        { userId: user.id },
+        ...(isAdmin ? [{ role: 'ADMIN', userId: null }, { role: null, userId: null }] : []),
+        ...(isSurveyor ? [{ role: 'SURVEYOR', userId: null }] : []),
+      ],
+    };
+
+    const matching = await prisma.notification.findMany({
+      where: {
+        dismissedAt: null,
+        ...ownerFilter,
+        ...(types ? { type: { in: types } } : {}),
+      },
+      select: { id: true },
+    });
+    const clearedIds = matching.map((m) => m.id);
+
+    if (clearedIds.length > 0) {
+      await prisma.notification.updateMany({
+        where: { id: { in: clearedIds } },
+        data: { dismissedAt: now, read: true },
+      });
+    }
+
+    const prefKey = `notification_cleared_before_${category}`;
+    const existingPref = await prisma.userPreference.findFirst({
+      where: { userId: user.id, scope: 'NOTIFICATIONS', name: prefKey },
+    });
+    const previousClearedBefore = existingPref?.filtersJson?.value || null;
+
+    if (existingPref) {
+      await prisma.userPreference.update({
+        where: { id: existingPref.id },
+        data: { filtersJson: { value: now.toISOString() } },
+      });
+    } else {
+      await prisma.userPreference.create({
+        data: {
+          userId: user.id,
+          scope: 'NOTIFICATIONS',
+          name: prefKey,
+          filtersJson: { value: now.toISOString() },
+        },
+      });
+    }
+
+    if (category === 'all' || category === 'messages') {
+      if (isAdmin) {
+        await prisma.message.updateMany({ where: { readByAdmin: false }, data: { readByAdmin: true } }).catch(() => {});
+      } else {
+        await prisma.message.updateMany({
+          where: {
+            OR: [{ conversationId: `conv-user-${user.id}` }, { conversationId: `conv-usr_${user.id}` }],
+            readByCustomer: false,
+          },
+          data: { readByCustomer: true },
+        }).catch(() => {});
+      }
+    }
+
+    return ApiResponse.success(
+      res,
+      {
+        clearedCount: clearedIds.length,
+        clearedIds,
+        category,
+        clearedBefore: now.toISOString(),
+        previousClearedBefore,
+      },
+      'Notifications cleared'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/notifications/restore
+ * Undo soft-clear for the current user.
+ */
+export const restoreNotifications = async (req, res, next) => {
+  try {
+    const user = req.user;
+    const rawIds = Array.isArray(req.body?.clearedIds) ? req.body.clearedIds : [];
+    const ids = rawIds.map((x) => parseInt(x, 10)).filter((x) => !isNaN(x));
+    const rawCat = String(req.body?.category || 'all').toLowerCase().trim();
+    const category = ['all', 'surveys', 'finance', 'messages'].includes(rawCat) ? rawCat : 'all';
+    const previousClearedBefore = req.body?.previousClearedBefore || null;
+
+    const userRole = (user.role || 'CUSTOMER').toUpperCase();
+    const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+    const isSurveyor = userRole === 'SURVEYOR';
+
+    if (ids.length > 0) {
+      await prisma.notification.updateMany({
+        where: {
+          id: { in: ids },
+          OR: [
+            { userId: user.id },
+            ...(isAdmin ? [{ role: 'ADMIN', userId: null }, { role: null, userId: null }] : []),
+            ...(isSurveyor ? [{ role: 'SURVEYOR', userId: null }] : []),
+          ],
+        },
+        data: { dismissedAt: null },
+      });
+    }
+
+    const prefKey = `notification_cleared_before_${category}`;
+    if (previousClearedBefore) {
+      const existingPref = await prisma.userPreference.findFirst({
+        where: { userId: user.id, scope: 'NOTIFICATIONS', name: prefKey },
+      });
+      if (existingPref) {
+        await prisma.userPreference.update({
+          where: { id: existingPref.id },
+          data: { filtersJson: { value: String(previousClearedBefore) } },
+        });
+      } else {
+        await prisma.userPreference.create({
+          data: {
+            userId: user.id,
+            scope: 'NOTIFICATIONS',
+            name: prefKey,
+            filtersJson: { value: String(previousClearedBefore) },
+          },
+        });
+      }
+    } else {
+      await prisma.userPreference.deleteMany({
+        where: { userId: user.id, scope: 'NOTIFICATIONS', name: prefKey },
+      });
+    }
+
+    return ApiResponse.success(res, { restoredCount: ids.length }, 'Notifications restored');
+  } catch (error) {
+    next(error);
+  }
+};
+
 /**
  * DELETE /api/v1/notifications/:id
- * Delete a DB notification (or acknowledge dismissal of a synthesized alert)
+ * Soft-dismiss a DB notification (or acknowledge dismissal of a synthesized alert)
  */
 export const deleteNotification = async (req, res, next) => {
   try {
@@ -1023,6 +1230,28 @@ export const deleteNotification = async (req, res, next) => {
     const id = parseInt(rawId, 10);
 
     if (!/^\d+$/.test(rawId) || isNaN(id)) {
+      const existingPref = await prisma.userPreference.findFirst({
+        where: { userId: req.user.id, scope: 'NOTIFICATIONS', name: 'notification_dismissed_live_ids' },
+      });
+      let arr = Array.isArray(existingPref?.filtersJson?.value) ? existingPref.filtersJson.value : [];
+      if (!arr.includes(rawId)) {
+        arr = [rawId, ...arr].slice(0, 200);
+        if (existingPref) {
+          await prisma.userPreference.update({
+            where: { id: existingPref.id },
+            data: { filtersJson: { value: arr } },
+          });
+        } else {
+          await prisma.userPreference.create({
+            data: {
+              userId: req.user.id,
+              scope: 'NOTIFICATIONS',
+              name: 'notification_dismissed_live_ids',
+              filtersJson: { value: arr },
+            },
+          });
+        }
+      }
       return ApiResponse.success(res, null, 'Notification dismissed');
     }
 
@@ -1037,8 +1266,11 @@ export const deleteNotification = async (req, res, next) => {
       throw ApiError.forbidden('You are not authorized to delete this notification');
     }
 
-    await prisma.notification.delete({ where: { id } });
-    return ApiResponse.success(res, null, 'Notification deleted successfully');
+    await prisma.notification.update({
+      where: { id },
+      data: { dismissedAt: new Date(), read: true },
+    });
+    return ApiResponse.success(res, null, 'Notification dismissed successfully');
   } catch (error) {
     next(error);
   }

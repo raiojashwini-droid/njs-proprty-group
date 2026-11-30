@@ -1,0 +1,35 @@
+{
+  "externalSource": "SurveyBooker",
+  "sourceLabel": "SurveyBooker (imported)",
+  "columns": {
+    "surveyId": ["Survey ID", "SurveyID", "ID", "Quote ID"],
+    "yourId": ["Your ID", "YourID", "Reference", "Ref"],
+    "clientName": ["Name", "Client Name", "Customer", "Client"],
+    "clientEmail": ["Email", "Client Email", "Customer Email"],
+    "clientPhone": ["Phone", "Telephone", "Mobile", "Client Phone"],
+    "propertyAddress": ["Address", "Property Address", "Property"],
+    "postcode": ["Postcode", "Post Code", "Postal Code"],
+    "serviceType": ["Survey Type", "Service", "Product", "Survey"],
+    "baseFee": ["Fee", "Base Fee", "Net Fee", "Amount"],
+    "vatAmount": ["VAT", "VAT Amount", "Tax"],
+    "totalAmount": ["Total", "Total Amount", "Gross"],
+    "status": ["Status", "Quote Status", "Job Status"],
+    "createdAt": ["Date", "Created Date", "Created At", "Quote Date"],
+    "companyName": ["Company", "Agency", "Estate Agent", "Referrer"]
+  },
+  "statusMap": {
+    "viewed": { "quoteStatus": "SENT", "jobStage": "QUOTE_ISSUED", "leadStatus": "QUOTE_SENT" },
+    "new": { "quoteStatus": "DRAFT", "jobStage": "ENQUIRY", "leadStatus": "NEW" },
+    "quote sent": { "quoteStatus": "SENT", "jobStage": "QUOTE_ISSUED", "leadStatus": "QUOTE_SENT" },
+    "quoted": { "quoteStatus": "SENT", "jobStage": "QUOTE_ISSUED", "leadStatus": "QUOTE_SENT" },
+    "quote accepted": { "quoteStatus": "ACCEPTED", "jobStage": "QUOTE_ACCEPTED", "leadStatus": "CONVERTED" },
+    "accepted": { "quoteStatus": "ACCEPTED", "jobStage": "QUOTE_ACCEPTED", "leadStatus": "CONVERTED" },
+    "terms submitted": { "quoteStatus": "ACCEPTED", "jobStage": "TERMS_SIGNED", "leadStatus": "CONVERTED" },
+    "terms signed": { "quoteStatus": "ACCEPTED", "jobStage": "TERMS_SIGNED", "leadStatus": "CONVERTED" },
+    "paid": { "quoteStatus": "ACCEPTED", "jobStage": "PAID", "leadStatus": "CONVERTED" },
+    "booked": { "quoteStatus": "ACCEPTED", "jobStage": "BOOKED", "leadStatus": "CONVERTED" },
+    "completed": { "quoteStatus": "ACCEPTED", "jobStage": "COMPLETE", "leadStatus": "CONVERTED" },
+    "complete": { "quoteStatus": "ACCEPTED", "jobStage": "COMPLETE", "leadStatus": "CONVERTED" },
+    "cancelled": { "quoteStatus": "REJECTED", "jobStage": "QUOTE_ISSUED", "leadStatus": "LOST", "cancelled": true }
+  }
+}

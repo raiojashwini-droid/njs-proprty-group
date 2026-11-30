@@ -1,11 +1,12 @@
 export class ApiError extends Error {
-  constructor(statusCode, message = 'Something went wrong', errors = [], stack = '') {
+  constructor(statusCode, message = 'Something went wrong', errors = [], stack = '', code = null) {
     super(message);
     this.statusCode = statusCode;
     this.data = null;
     this.message = message;
     this.success = false;
     this.errors = errors;
+    this.code = code;
 
     if (stack) {
       this.stack = stack;
@@ -22,8 +23,8 @@ export class ApiError extends Error {
     return new ApiError(401, message);
   }
 
-  static forbidden(message = 'Forbidden access') {
-    return new ApiError(403, message);
+  static forbidden(message = 'Forbidden access', code = null) {
+    return new ApiError(403, message, [], '', code);
   }
 
   static notFound(message = 'Resource not found') {

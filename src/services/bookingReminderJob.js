@@ -2,6 +2,7 @@ import { prisma } from '../config/db.js';
 import { env } from '../config/env.js';
 import { logger } from '../utils/logger.js';
 import { sendBookingReminderEmail } from './emailService.js';
+import { formatLondonDate, formatLondonTime } from '../utils/londonTime.js';
 
 const MAX_REMINDERS = 2;
 
@@ -118,11 +119,83 @@ export const runBookingReminderScan = async ({
     });
   }
 
+  const apptSummary = await runAppointmentReminderScan();
+
   return {
     scanned: candidateJobs.length,
     dispatched: results.length,
     results,
+    appointmentReminders: apptSummary,
   };
+};
+
+/**
+ * Scan SCHEDULED appointments for 48h and 24h upcoming reminders to both customer and surveyor,
+ * de-duplicated via EmailLog.dedupeKey.
+ */
+export const runAppointmentReminderScan = async () => {
+  const now = new Date();
+  const in48h = new Date(now.getTime() + 48 * 60 * 60 * 1000);
+  const appointments = await prisma.appointment.findMany({
+    where: {
+      status: 'SCHEDULED',
+      start: { gt: now, lte: in48h },
+    },
+    include: {
+      job: true,
+      surveyor: { select: { id: true, name: true, email: true } },
+    },
+  });
+
+  let dispatched = 0;
+  for (const appt of appointments) {
+    const hoursUntil = (appt.start.getTime() - now.getTime()) / (60 * 60 * 1000);
+    const windowKey = hoursUntil <= 24 ? 'REMINDER_24H' : 'REMINDER_48H';
+    const dateStr = formatLondonDate(appt.start);
+    const timeStr = `${formatLondonTime(appt.start)} - ${formatLondonTime(appt.end)}`;
+
+    const recipients = [
+      appt.job?.clientEmail
+        ? { email: appt.job.clientEmail, role: 'CUSTOMER', name: appt.job.clientName || 'Client' }
+        : null,
+      appt.surveyor?.email
+        ? { email: appt.surveyor.email, role: 'SURVEYOR', name: appt.surveyor.name || 'Surveyor' }
+        : null,
+    ].filter(Boolean);
+
+    for (const r of recipients) {
+      const dedupeKey = `${windowKey}_appt_${appt.id}_${r.role}`;
+      const existing = await prisma.emailLog.findUnique({ where: { dedupeKey } });
+      if (existing) continue;
+
+      const emailRes = await sendBookingReminderEmail({
+        to: r.email,
+        clientName: r.name,
+        jobRef: appt.job?.reference || '',
+        propertyAddress: `${appt.job?.propertyAddress || ''} (${dateStr} ${timeStr} Europe/London)`,
+        surveyType: appt.job?.serviceType || 'RICS Property Survey',
+        reminderNumber: hoursUntil <= 24 ? 2 : 1,
+        jobId: appt.jobId,
+      }).catch((e) => ({ success: false, error: e.message }));
+
+      await prisma.emailLog.create({
+        data: {
+          jobId: appt.jobId,
+          appointmentId: appt.id,
+          recipientEmail: r.email,
+          recipientRole: r.role,
+          templateKey: windowKey,
+          dedupeKey,
+          status: emailRes?.success ? 'SENT' : 'FAILED',
+          errorMessage: emailRes?.error || null,
+        },
+      }).catch(() => {});
+
+      dispatched++;
+    }
+  }
+
+  return { scanned: appointments.length, dispatched };
 };
 
 /**

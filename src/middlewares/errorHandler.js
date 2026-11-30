@@ -1,5 +1,6 @@
 import { ApiError } from '../utils/ApiError.js';
 import { logger } from '../utils/logger.js';
+import { record5xxError } from '../services/monitoringService.js';
 
 export const errorHandler = (err, req, res, next) => {
   let error = err;
@@ -25,10 +26,23 @@ export const errorHandler = (err, req, res, next) => {
 
   logger.error(`${req.method} ${req.url} - ${error.message}`);
 
+  if (error.statusCode >= 500) {
+    record5xxError({
+      method: req.method,
+      path: req.originalUrl || req.url,
+      message: error.message,
+      stack: error.stack,
+    }).catch(() => {});
+  }
+
   const response = {
     success: false,
     statusCode: error.statusCode,
-    message: error.message,
+    ...(error.code ? { code: error.code } : {}),
+    message:
+      process.env.NODE_ENV === 'production' && error.statusCode >= 500
+        ? 'Internal Server Error'
+        : error.message,
     errors: error.errors || [],
     ...(process.env.NODE_ENV === 'development' ? { stack: error.stack } : {}),
   };

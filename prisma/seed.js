@@ -33,7 +33,7 @@ async function main() {
       email: 'alexander@njspropertygroup.com',
       password: defaultPassword,
       role: 'ADMIN',
-      phone: '+44 20 7946 0912',
+      phone: '0333 305 2777',
       status: 'ACTIVE',
     },
   });
@@ -44,7 +44,7 @@ async function main() {
       email: 'admin@demo.com',
       password: defaultPassword,
       role: 'ADMIN',
-      phone: '+44 20 7946 0912',
+      phone: '0333 305 2777',
       status: 'ACTIVE',
     },
   });
@@ -61,7 +61,7 @@ async function main() {
       surveyorProfile: {
         create: {
           accreditation: 'MRICS',
-          ricsNumber: 'RICS-089421',
+          ricsNumber: '',
           piiPolicyNumber: 'PII-UK-2026-88',
           piiExpiryDate: new Date('2027-12-31'),
           piiValidated: true,
@@ -86,7 +86,7 @@ async function main() {
       surveyorProfile: {
         create: {
           accreditation: 'MRICS',
-          ricsNumber: 'RICS-089421',
+          ricsNumber: '',
           piiPolicyNumber: 'PII-UK-2026-88',
           piiExpiryDate: new Date('2027-12-31'),
           piiValidated: true,
@@ -111,7 +111,7 @@ async function main() {
       surveyorProfile: {
         create: {
           accreditation: 'MRICS',
-          ricsNumber: 'RICS-076512',
+          ricsNumber: '',
           piiPolicyNumber: 'PII-UK-2026-92',
           piiExpiryDate: new Date('2027-10-15'),
           piiValidated: true,
@@ -167,7 +167,7 @@ async function main() {
       address: '92 Park Lane, London W1K 7TA',
       contactName: 'Marcus Bell',
       contactEmail: 'mayfair@foxtons.co.uk',
-      contactPhone: '+44 20 7946 0888',
+      contactPhone: '0333 305 2777',
       referralRate: 10.0,
       totalInstructions: 34,
       keyCollectionProtocol: 'Keys held at front desk for all W1/SW1 instructions',
@@ -403,16 +403,21 @@ async function main() {
     },
   });
 
-  // 7. Create System Settings
+  // 7. Create System Settings (confirmed values only; RICS & VAT left empty until confirmed)
   await prisma.systemSetting.createMany({
     data: [
-      { key: 'company_name', value: 'NJS Property Group UK', category: 'GENERAL' },
-      { key: 'vat_registration_number', value: 'GB 924 8192 14', category: 'FINANCIAL' },
-      { key: 'standard_vat_rate', value: '20.0', category: 'FINANCIAL' },
-      { key: 'rics_firm_registration', value: 'RICS-FIRM-894102', category: 'RICS' },
+      { key: 'company_legal_name', value: 'NJS Property Group Ltd', category: 'COMPANY' },
+      { key: 'company_number', value: '14367377', category: 'COMPANY' },
+      { key: 'registered_office_address', value: '203 West Street, Fareham, PO16 0EN (England)', category: 'COMPANY' },
+      { key: 'trading_address', value: 'Belmont House, Uxbridge, UB8 1QS', category: 'COMPANY' },
+      { key: 'phone_main', value: '0333 305 2777', category: 'COMPANY' },
+      { key: 'phone_mobile', value: '07444 918809', category: 'COMPANY' },
+      { key: 'email_info', value: 'info@njspropertygroup.com', category: 'COMPANY' },
+      { key: 'rics_firm_number', value: '', category: 'RICS' },
+      { key: 'vat_status', value: '', category: 'FINANCIAL' },
+      { key: 'vat_number', value: '', category: 'FINANCIAL' },
+      { key: 'opening_hours', value: 'Monday-Friday 08:30-18:00, Saturday by appointment', category: 'COMPANY' },
       { key: 'default_sla_hours', value: '48', category: 'GENERAL' },
-      { key: 'support_email', value: 'help@njspropertygroup.com', category: 'NOTIFICATION' },
-      { key: 'support_phone', value: '+44 20 7946 0912', category: 'NOTIFICATION' },
     ],
   });
 

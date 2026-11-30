@@ -1,29 +1,28 @@
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import {
+  CUSTOMER_SURVEYOR_SELECT,
+  getCustomerOwnerFilter,
+  toCustomerSurveyorDTO,
+} from '../../utils/dto.js';
 
 /**
  * Customer Menu 5: Appointment Details (/customer/appointment-details)
  */
 export const getAppointmentDetails = async (req, res, next) => {
   try {
-    const userId = req.user.id;
-    const userEmail = req.user.email;
-
     const job = await prisma.job.findFirst({
-      where: {
-        OR: [{ clientId: userId }, { clientEmail: userEmail }],
-      },
-      include: {
+      where: getCustomerOwnerFilter(req.user),
+      select: {
+        reference: true,
+        propertyAddress: true,
+        postcode: true,
+        serviceType: true,
+        inspectionDate: true,
+        inspectionTime: true,
+        stage: true,
         surveyor: {
-          select: {
-            name: true,
-            phone: true,
-            email: true,
-            surveyorProfile: true,
-          },
-        },
-        company: {
-          select: { name: true, branchName: true, contactPhone: true },
+          select: CUSTOMER_SURVEYOR_SELECT,
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -40,20 +39,8 @@ export const getAppointmentDetails = async (req, res, next) => {
       serviceType: job.serviceType,
       inspectionDate: job.inspectionDate,
       inspectionTimeSlot: job.inspectionTime || '10:00 AM - 12:30 PM (Morning Window)',
-      status: job.stage === 'QUOTE' ? 'Awaiting Payment & Agreement' : 'Confirmed on RICS Schedule',
-      surveyor: job.surveyor ? {
-        name: job.surveyor.name,
-        accreditation: job.surveyor.surveyorProfile?.accreditation || 'MRICS',
-        ricsNumber: job.surveyor.surveyorProfile?.ricsNumber,
-      } : null,
-      keyCollectionArrangement: job.company ? {
-        agentName: job.company.name,
-        branch: job.company.branchName,
-        phone: job.company.contactPhone,
-        notes: 'Keys will be collected directly by the surveyor from the estate agent.',
-      } : {
-        notes: 'Client / Vendor to provide access at property on inspection day.',
-      },
+      status: job.stage === 'QUOTE_ISSUED' ? 'Awaiting Payment & Agreement' : 'Confirmed on RICS Schedule',
+      surveyor: toCustomerSurveyorDTO(job.surveyor),
       clientPreparationChecklist: [
         'Ensure loft hatch is accessible and clear of obstructions.',
         'Ensure boiler cupboard and consumer unit (fuse box) are unlocked.',
@@ -66,4 +53,3 @@ export const getAppointmentDetails = async (req, res, next) => {
     next(error);
   }
 };
-

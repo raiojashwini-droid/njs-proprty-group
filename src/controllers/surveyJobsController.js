@@ -3,7 +3,10 @@ import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendInspectionBookedEmail, sendReportReadyEmail, sendPostInspectionUpdateEmail } from '../services/emailService.js';
 import { runBookingReminderScan } from '../services/bookingReminderJob.js';
+import { getEligibleSurveyors } from '../services/availabilityService.js';
 import { generateJobReference } from '../utils/references.js';
+import { toCustomerJobDTO, toSurveyorJobDTO } from '../utils/dto.js';
+import { DASHBOARD_COUNTER_WHERE } from '../utils/dashboardDefinitions.js';
 import {
   JOB_STAGES,
   JOB_STAGE_STEPS,
@@ -12,31 +15,28 @@ import {
   isValidTransition,
   ALLOWED_TRANSITIONS,
 } from '../utils/jobStages.js';
+import { checkCoolingOffWarning } from '../services/termsContractPackService.js';
 
 /**
  * Superadmin Menu 6: Survey Jobs (6-Stage Pipeline & Key Logistics)
  */
 export const getSurveyJobs = async (req, res, next) => {
   try {
-    const { stage, surveyorId, search, bucket } = req.query;
+    const { stage, surveyorId, search, bucket, dashboardFilter } = req.query;
     const where = {};
 
     // Automatic role-based scoping (Surveyor gets assigned jobs, Customer gets their surveys)
     if (req.user?.role === 'SURVEYOR') {
-      where.OR = [
-        { surveyorId: req.user.id },
-        { surveyor: { email: req.user.email } },
-      ];
+      where.surveyorId = req.user.id;
     } else if (req.user?.role === 'CUSTOMER') {
-      where.OR = [
-        { clientId: req.user.id },
-        { clientEmail: req.user.email },
-      ];
+      where.clientId = req.user.id;
     } else if (surveyorId) {
       where.surveyorId = parseInt(surveyorId);
     }
 
-    if (stage === 'READY_TO_BOOK' || bucket === 'jobs_to_book' || bucket === 'jobs-to-book') {
+    if (dashboardFilter && DASHBOARD_COUNTER_WHERE[dashboardFilter]?.entity === 'job') {
+      Object.assign(where, DASHBOARD_COUNTER_WHERE[dashboardFilter].where);
+    } else if (stage === 'READY_TO_BOOK' || bucket === 'jobs_to_book' || bucket === 'jobs-to-book') {
       where.stage = { in: ['PAID', 'QUOTE_ACCEPTED'] };
       where.terms = { some: { signed: true } };
       where.invoices = { some: { status: 'PAID' } };
@@ -44,18 +44,23 @@ export const getSurveyJobs = async (req, res, next) => {
       where.stage = stage.toUpperCase();
     }
     if (search) {
-      where.OR = [
-        { reference: { contains: search } },
-        { clientName: { contains: search } },
-        { propertyAddress: { contains: search } },
-        { postcode: { contains: search } },
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { reference: { contains: search } },
+            { clientName: { contains: search } },
+            { propertyAddress: { contains: search } },
+            { postcode: { contains: search } },
+          ],
+        },
       ];
     }
 
-    const jobs = await prisma.job.findMany({
+    const rawJobs = await prisma.job.findMany({
       where,
       include: {
-        surveyor: { select: { id: true, name: true, email: true, phone: true } },
+        surveyor: { select: { id: true, name: true, email: true, phone: true, surveyorProfile: { select: { accreditation: true } } } },
         company: { select: { id: true, name: true, branchName: true, keyCollectionProtocol: true } },
         quotes: true,
         terms: true,
@@ -63,6 +68,13 @@ export const getSurveyJobs = async (req, res, next) => {
       },
       orderBy: { createdAt: 'desc' },
     });
+
+    const jobs =
+      req.user?.role === 'CUSTOMER'
+        ? rawJobs.map(toCustomerJobDTO)
+        : req.user?.role === 'SURVEYOR'
+          ? rawJobs.map(toSurveyorJobDTO)
+          : rawJobs;
 
     return ApiResponse.success(res, { jobs, total: jobs.length });
   } catch (error) {
@@ -114,6 +126,19 @@ export const getSurveyJobById = async (req, res, next) => {
 
     if (!job) {
       throw ApiError.notFound(`Job #${id} not found`);
+    }
+
+    if (req.user?.role === 'CUSTOMER') {
+      if (job.clientId !== req.user.id) {
+        throw ApiError.forbidden('You can only view your own jobs');
+      }
+      return ApiResponse.success(res, { job: toCustomerJobDTO(job) });
+    }
+    if (req.user?.role === 'SURVEYOR') {
+      if (job.surveyorId !== req.user.id) {
+        throw ApiError.forbidden('You can only view jobs assigned to you');
+      }
+      return ApiResponse.success(res, { job: toSurveyorJobDTO(job) });
     }
 
     return ApiResponse.success(res, { job });
@@ -435,7 +460,7 @@ export const assignSurveyor = async (req, res, next) => {
     const { surveyorId, inspectionDate, inspectionTime, keyCollectionDetails } = req.body;
     const jobId = parseInt(id);
 
-    const currentJob = await prisma.job.findUnique({ where: { id: jobId }, include: { invoices: true, terms: true } });
+    const currentJob = await prisma.job.findUnique({ where: { id: jobId }, include: { invoices: true, terms: true, quotes: true } });
     if (!currentJob) {
       throw ApiError.notFound(`Job not found with id: ${jobId}`);
     }
@@ -447,6 +472,32 @@ export const assignSurveyor = async (req, res, next) => {
     }
     if (!hasSigned) {
       throw ApiError.badRequest('Cannot assign surveyor before Terms of Engagement are signed.');
+    }
+
+    const activeTerm = currentJob.terms.find((t) => !String(t.documentTitle || '').startsWith('[SUPERSEDED]')) || currentJob.terms[0];
+    const acceptedQuote = currentJob.quotes?.find((q) => q.status === 'ACCEPTED') || currentJob.quotes?.[0];
+    const coolingOff = checkCoolingOffWarning({
+      term: activeTerm,
+      quote: acceptedQuote,
+      inspectionDate,
+    });
+    if (coolingOff.warningRequired && !req.body?.confirmCoolingOffOverride) {
+      return res.status(409).json({
+        success: false,
+        code: 'COOLING_OFF_WARNING',
+        earliestStartDate: coolingOff.earliestStartDate,
+        message: coolingOff.message,
+      });
+    }
+    if (coolingOff.warningRequired && req.body?.confirmCoolingOffOverride) {
+      await prisma.auditLog.create({
+        data: {
+          jobId: currentJob.id,
+          userId: req.user.id,
+          action: 'COOLING_OFF_OVERRIDE',
+          details: `Admin overrode 14-day cooling-off warning (earliest ${coolingOff.earliestStartDate}) for inspection ${inspectionDate}. Reason: ${req.body.coolingOffOverrideReason || 'Admin confirmed'}`,
+        },
+      }).catch(() => {});
     }
 
     // Determine new stage: move to BOOKED only if an inspection date is being set
@@ -761,6 +812,65 @@ export const triggerBookingReminders = async (req, res, next) => {
       minAgeHours,
     });
     return ApiResponse.success(res, summary, `Booking reminder scan completed (${summary.dispatched} dispatched)`);
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const allocateSurveyorToJob = async (req, res, next) => {
+  try {
+    const id = parseInt(req.params.id, 10);
+    const { mode = 'auto', surveyorId } = req.body || {};
+
+    const job = await prisma.job.findUnique({ where: { id } });
+    if (!job) throw ApiError.notFound(`Job #${id} not found`);
+
+    let chosen = null;
+    let reasoning = '';
+
+    if (mode === 'manual') {
+      const sid = parseInt(surveyorId, 10);
+      if (!sid) throw ApiError.badRequest('surveyorId is required for manual allocation');
+      const profile = await prisma.surveyorProfile.findUnique({
+        where: { userId: sid },
+        include: { user: { select: { id: true, name: true, email: true, status: true, role: true } } },
+      });
+      if (!profile || profile.user.role !== 'SURVEYOR' || profile.user.status !== 'ACTIVE') {
+        throw ApiError.notFound('Surveyor not found or inactive');
+      }
+      if (!profile.piiValidated) {
+        throw ApiError.badRequest('Surveyor profile is not admin-verified (piiValidated=false) and is ineligible for allocation.');
+      }
+      chosen = profile.user;
+      reasoning = `Manual allocation by ${req.user.name} to verified surveyor ${chosen.name}`;
+    } else {
+      const eligible = await getEligibleSurveyors({ postcode: job.postcode, service: job.serviceType });
+      if (eligible.length === 0) {
+        throw ApiError.badRequest('No eligible, admin-verified surveyor available for this postcode/service/workload.');
+      }
+      chosen = eligible[0].surveyor;
+      reasoning = `Auto-allocated to ${chosen.name} (score ${eligible[0].score}/100): ${eligible[0].reasoning}`;
+    }
+
+    const updatedJob = await prisma.job.update({
+      where: { id: job.id },
+      data: { surveyorId: chosen.id },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: job.id,
+        userId: req.user.id,
+        action: 'SURVEYOR_ALLOCATED',
+        details: reasoning,
+      },
+    });
+
+    return ApiResponse.success(
+      res,
+      { job: updatedJob, surveyor: { id: chosen.id, name: chosen.name, email: chosen.email }, mode, reasoning },
+      'Surveyor allocated'
+    );
   } catch (error) {
     next(error);
   }

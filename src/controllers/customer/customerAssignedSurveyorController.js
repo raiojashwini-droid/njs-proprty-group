@@ -1,28 +1,26 @@
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import {
+  CUSTOMER_SURVEYOR_SELECT,
+  getCustomerOwnerFilter,
+  toCustomerSurveyorDTO,
+} from '../../utils/dto.js';
 
 /**
  * Customer Menu 6: Assigned Surveyor (/customer/assigned-surveyor)
  */
 export const getAssignedSurveyor = async (req, res, next) => {
   try {
-    const userId = req.user.id;
-    const userEmail = req.user.email;
-
     const job = await prisma.job.findFirst({
       where: {
-        OR: [{ clientId: userId }, { clientEmail: userEmail }],
+        ...getCustomerOwnerFilter(req.user),
+        stage: { in: ['BOOKED', 'INSPECTED', 'DRAFTING', 'QA_REVIEW', 'COMPLETE'] },
       },
-      include: {
+      select: {
+        reference: true,
+        propertyAddress: true,
         surveyor: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            phone: true,
-            avatar: true,
-            surveyorProfile: true,
-          },
+          select: CUSTOMER_SURVEYOR_SELECT,
         },
       },
       orderBy: { createdAt: 'desc' },
@@ -35,18 +33,13 @@ export const getAssignedSurveyor = async (req, res, next) => {
       });
     }
 
-    const surveyor = job.surveyor;
-    const profile = surveyor.surveyorProfile;
+    const surveyorDto = toCustomerSurveyorDTO(job.surveyor);
 
     const assignedSurveyor = {
-      id: surveyor.id,
-      name: surveyor.name,
-      accreditation: profile?.accreditation || 'MRICS',
+      name: surveyorDto.name,
+      accreditation: surveyorDto.accreditation,
+      verifiedCredential: surveyorDto.verifiedCredential,
       designation: 'Chartered Building & Residential Surveyor',
-      ricsRegistration: profile?.ricsNumber || 'RICS Mandated Member',
-      piiInsurance: 'Fully Validated Professional Indemnity Insurance',
-      rating: profile?.rating || 4.95,
-      postcodeCoverage: profile?.postcodesCovered,
       jobReference: job.reference,
       propertyAddress: job.propertyAddress,
     };
@@ -56,4 +49,3 @@ export const getAssignedSurveyor = async (req, res, next) => {
     next(error);
   }
 };
-

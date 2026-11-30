@@ -1,6 +1,7 @@
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { getCompanyConfig } from '../config/companyConfig.js';
 import { generateQuoteReference, generateInvoiceNumber } from '../utils/references.js';
 
 export const getQuotes = async (req, res, next) => {
@@ -32,8 +33,16 @@ export const createQuote = async (req, res, next) => {
       throw ApiError.badRequest('Valid base fee is required');
     }
 
+    const company = await getCompanyConfig();
+    if (!company.vatConfirmed) {
+      throw ApiError.badRequest('VAT status not confirmed. Confirm VAT status in Admin Settings before sending quotes.');
+    }
+    if (company.vatStatus === 'REGISTERED' && !company.vatNumber) {
+      throw ApiError.badRequest('VAT number is required when VAT status is REGISTERED.');
+    }
+
     const fee = parseFloat(baseFee);
-    const vatRate = 20.0; // UK 20% VAT
+    const vatRate = company.vatStatus === 'REGISTERED' ? 20.0 : 0.0;
     const vatAmount = parseFloat(((fee * vatRate) / 100).toFixed(2));
     const totalAmount = parseFloat((fee + vatAmount).toFixed(2));
 

@@ -2,8 +2,10 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
-import { sendWebsiteEnquiryNotificationEmail } from '../services/emailService.js';
+import { sendStage1WelcomeEmail } from '../services/twoStageEmailService.js';
+import { logActivity } from '../services/activityService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
+import { notifyAdmins } from '../services/adminNotificationService.js';
 
 /**
  * Public Website Enquiry & Quote Submission Controller
@@ -66,7 +68,7 @@ export const submitPublicEnquiry = async (req, res, next) => {
     const isExistingUser = Boolean(customerUser && customerUser.status === 'ACTIVE');
 
     // Persist Lead information strictly to MySQL CRM leads table (Core data write: must succeed)
-    await prisma.lead.create({
+    const createdLead = await prisma.lead.create({
       data: {
         reference: referenceId,
         clientName: customerName,
@@ -82,30 +84,21 @@ export const submitPublicEnquiry = async (req, res, next) => {
     });
     const dbSaved = true;
 
-    // Dispatch notification email to info@njspropertygroup.com
+    await logActivity({
+      leadId: createdLead.id,
+      type: 'ENQUIRY_RECEIVED',
+      actorType: 'CUSTOMER',
+      summary: `Enquiry received (WEBSITE) for ${createdLead.propertyAddress}`,
+      dedupeKey: `enquiry-${createdLead.id}`,
+      metadata: { source: 'WEBSITE', serviceType: serviceName },
+    }).catch(() => {});
+
+    // P39 Stage 1: Welcome / Enquiry Received email to customer ONLY (no price, no portal link, per-service attachments)
     let emailResult = null;
     try {
-      emailResult = await sendWebsiteEnquiryNotificationEmail({
-        referenceId,
-        enquiryCategory,
-        customerName,
-        customerEmail,
-        customerPhone,
-        serviceName,
-        propertyType,
-        propertyAddress,
-        propertyPostcode,
-        approxBedrooms,
-        timescale,
-        additionalNotes,
-        lawFirmName: body.lawFirmName,
-        disputeType: body.disputeType,
-        courtDeadline: body.courtDeadline,
-        isSingleJointExpert: body.isSingleJointExpert,
-        sourcePage: body.sourcePage,
-      });
+      emailResult = await sendStage1WelcomeEmail({ lead: createdLead });
     } catch (mailErr) {
-      console.error('[publicEnquiry] Email notification dispatch failed:', mailErr.message);
+      console.error('[publicEnquiry] Stage 1 welcome email failed:', mailErr.message);
       emailResult = { success: false, emailSent: false, error: mailErr.message };
     }
 
@@ -124,14 +117,11 @@ export const submitPublicEnquiry = async (req, res, next) => {
         });
       }
 
-      await prisma.notification.create({
-        data: {
-          role: 'ADMIN',
-          title: `New Enquiry - ${customerName}`,
-          desc: `New enquiry for ${serviceName} at ${propertyAddress || propertyPostcode || 'UK'}. Ref: ${referenceId}`,
-          type: 'ENQUIRY',
-          link: '/admin/leads/enquiries',
-        },
+      await notifyAdmins('QUOTE_REQUEST', {
+        customerName,
+        jobReference: referenceId,
+        summary: `New enquiry for ${serviceName} at ${propertyAddress || propertyPostcode || 'UK'}. Ref: ${referenceId}`,
+        link: '/admin/leads/enquiries',
       });
     } catch (notifErr) {
       console.error('[publicEnquiry] In-app notification creation failed:', notifErr.message);

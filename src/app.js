@@ -2,27 +2,23 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import morgan from 'morgan';
-import path from 'path';
-import { fileURLToPath } from 'url';
 import { env } from './config/env.js';
 import apiRouter from './routes/index.js';
 import { errorHandler } from './middlewares/errorHandler.js';
 import { ApiError } from './utils/ApiError.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const uploadsDir = path.join(__dirname, '../uploads');
 
 const app = express();
 
 // Trust reverse proxy (Railway / Netlify / Nginx) so rate limiting uses real client IP
 app.set('trust proxy', 1);
 
-// Security HTTP headers with cross-origin resource policy enabled for static assets
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
-
-// Serve static uploaded files (PDF Reports, Site Photos, Documents)
-app.use('/uploads', express.static(uploadsDir));
+// Security HTTP headers (HSTS enforced in production)
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+    hsts: env.NODE_ENV === 'production' ? { maxAge: 31536000, includeSubDomains: true } : false,
+  })
+);
 
 // CORS Configuration
 app.use(
@@ -61,6 +57,7 @@ app.use(
       return callback(new Error('Not allowed by CORS'));
     },
     credentials: true,
+    exposedHeaders: ['Retry-After', 'Content-Disposition'],
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: [
       'Content-Type',
@@ -83,6 +80,18 @@ app.use(
 // Request parsing
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+
+// Ensure UTF-8 charset on all JSON API responses
+app.use((req, res, next) => {
+  const origJson = res.json.bind(res);
+  res.json = (body) => {
+    if (!res.getHeader('Content-Type')) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    }
+    return origJson(body);
+  };
+  next();
+});
 
 // Request logging in dev - skip routine polling / background reads and 304 Not Modified cache hits so terminal stays clean
 if (env.NODE_ENV === 'development') {
@@ -108,6 +117,10 @@ if (env.NODE_ENV === 'development') {
 
 // API Routes
 app.use('/api/v1', apiRouter);
+
+// Trustpilot Review Tracking Redirect (/r/:token)
+import { handleReviewRedirect } from './controllers/trustpilotController.js';
+app.get('/r/:token', handleReviewRedirect);
 
 // Root Welcome Route
 app.get('/', (req, res) => {

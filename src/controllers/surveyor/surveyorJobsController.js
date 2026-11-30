@@ -1,6 +1,7 @@
 import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import { SURVEYOR_JOB_SELECT, toSurveyorJobDTO } from '../../utils/dto.js';
 
 /**
  * Surveyor Menu 3: My Jobs (/surveyor/my-jobs)
@@ -24,7 +25,8 @@ export const getSurveyorJobs = async (req, res, next) => {
 
     const jobs = await prisma.job.findMany({
       where,
-      include: {
+      select: {
+        ...SURVEYOR_JOB_SELECT,
         company: { select: { name: true, branchName: true, keyCollectionProtocol: true } },
         auditTimeline: {
           where: {
@@ -72,12 +74,12 @@ export const getSurveyorJobs = async (req, res, next) => {
           }
         });
 
-      return {
+      return toSurveyorJobDTO({
         ...job,
         inspectedAt,
         slaDeadline,
         siteEvidence,
-      };
+      });
     });
 
     return ApiResponse.success(res, { jobs: enrichedJobs, total: enrichedJobs.length });
@@ -97,9 +99,10 @@ export const getSurveyorJobById = async (req, res, next) => {
         id: jobId,
         surveyorId,
       },
-      include: {
-        company: true,
-        client: { select: { name: true, email: true, phone: true } },
+      select: {
+        ...SURVEYOR_JOB_SELECT,
+        company: { select: { name: true, branchName: true, keyCollectionProtocol: true } },
+        client: { select: { name: true, phone: true } },
       },
     });
 
@@ -107,7 +110,7 @@ export const getSurveyorJobById = async (req, res, next) => {
       throw ApiError.notFound('Survey instruction not found or you are not assigned to this job');
     }
 
-    return ApiResponse.success(res, { job });
+    return ApiResponse.success(res, { job: toSurveyorJobDTO(job) });
   } catch (error) {
     next(error);
   }

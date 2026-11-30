@@ -1,7 +1,13 @@
+import fs from 'fs';
 import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
+import {
+  buildDocumentDownloadUrl,
+  toRelativeStoragePath,
+  validateUploadedMagicBytes,
+} from '../../utils/fileStorage.js';
 
 /**
  * Surveyor Menu 5: Upload Reports (/surveyor/upload-reports)
@@ -26,6 +32,18 @@ export const getPendingReportJobs = async (req, res, next) => {
         reportPdfUrl: true,
         reportGeneratedAt: true,
         qaApprovedAt: true,
+        reportVersions: {
+          orderBy: { version: 'desc' },
+          select: {
+            id: true,
+            version: true,
+            status: true,
+            reviewNotes: true,
+            submittedAt: true,
+            reviewedAt: true,
+            document: { select: { id: true, originalName: true, size: true } },
+          },
+        },
       },
       orderBy: { inspectionDate: 'asc' },
     });
@@ -45,21 +63,25 @@ export const submitDraftReport = async (req, res, next) => {
     const surveyorId = req.user.id;
     const surveyorEmail = (req.user?.email || '').toLowerCase().trim();
 
-    // If file was uploaded via multipart/form-data, validate file type & size
+    let uploadedDoc = null;
+
+    // If file was uploaded via multipart/form-data, validate magic bytes & size
     if (req.file) {
-      const isPdfMime = req.file.mimetype === 'application/pdf';
-      const isPdfExt = String(req.file.originalname || '').toLowerCase().endsWith('.pdf');
-      if (!isPdfMime && !isPdfExt) {
-        throw ApiError.badRequest('Only PDF report documents (.pdf) are allowed');
-      }
       const maxBytes = 50 * 1024 * 1024; // 50MB
       if (req.file.size > maxBytes) {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
         throw ApiError.badRequest('Report PDF file size must not exceed 50MB');
       }
-      reportPdfUrl = `/uploads/reports/${req.file.filename}`;
+      const verifiedMime = validateUploadedMagicBytes(req.file.path, ['application/pdf']);
+      uploadedDoc = {
+        storagePath: toRelativeStoragePath(req.file.path),
+        originalName: req.file.originalname,
+        mime: verifiedMime,
+        size: req.file.size,
+      };
     }
 
-    if (!reportPdfUrl) {
+    if (!uploadedDoc && !reportPdfUrl && !req.body?.documentId) {
       throw ApiError.badRequest('Report PDF document or uploaded file is required');
     }
 
@@ -95,6 +117,65 @@ export const submitDraftReport = async (req, res, next) => {
       throw ApiError.badRequest(
         `Cannot submit draft report from stage "${job.stage}". Inspection must be completed first. Allowed: ${allowed.join(', ') || 'None'}`
       );
+    }
+
+    let targetDocumentId = null;
+
+    if (uploadedDoc) {
+      const existingCount = await prisma.document.count({
+        where: { jobId: job.id, type: 'REPORT_DRAFT' },
+      });
+      const createdDoc = await prisma.document.create({
+        data: {
+          jobId: job.id,
+          type: 'REPORT_DRAFT',
+          storagePath: uploadedDoc.storagePath,
+          originalName: uploadedDoc.originalName,
+          mime: uploadedDoc.mime,
+          size: uploadedDoc.size,
+          uploadedById: surveyorId,
+          visibleToCustomer: false,
+          version: existingCount + 1,
+        },
+      });
+      targetDocumentId = createdDoc.id;
+      reportPdfUrl = buildDocumentDownloadUrl(createdDoc.id);
+    } else if (req.body?.documentId) {
+      const parsedDocId = parseInt(req.body.documentId, 10);
+      if (!Number.isNaN(parsedDocId)) {
+        const existingDoc = await prisma.document.findFirst({
+          where: { id: parsedDocId, jobId: job.id },
+        });
+        if (!existingDoc) {
+          throw ApiError.notFound('Uploaded report document not found for this job');
+        }
+        targetDocumentId = existingDoc.id;
+        reportPdfUrl = buildDocumentDownloadUrl(existingDoc.id);
+      }
+    } else if (reportPdfUrl) {
+      const docMatch = String(reportPdfUrl).match(/\/documents\/(\d+)\/download/);
+      if (docMatch?.[1]) {
+        targetDocumentId = parseInt(docMatch[1], 10);
+      }
+    }
+
+    let createdVersion = null;
+    if (targetDocumentId) {
+      const lastVer = await prisma.reportVersion.findFirst({
+        where: { jobId: job.id },
+        orderBy: { version: 'desc' },
+        select: { version: true },
+      });
+      const nextVersion = (lastVer?.version || 0) + 1;
+      createdVersion = await prisma.reportVersion.create({
+        data: {
+          jobId: job.id,
+          version: nextVersion,
+          documentId: targetDocumentId,
+          status: 'SUBMITTED',
+          submittedById: surveyorId,
+        },
+      });
     }
 
     const updated = await prisma.job.update({
@@ -154,7 +235,7 @@ export const submitDraftReport = async (req, res, next) => {
 
     return ApiResponse.success(
       res,
-      { job: updated, fileUrl: reportPdfUrl },
+      { job: updated, reportVersion: createdVersion, fileUrl: reportPdfUrl },
       'RICS Report draft uploaded successfully and submitted for Admin QA Review.'
     );
   } catch (error) {

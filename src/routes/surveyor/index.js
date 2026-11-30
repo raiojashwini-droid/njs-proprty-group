@@ -15,8 +15,9 @@ router.use('/dashboard', surveyorDashboardRoutes);
 // 2. My Calendar
 router.use('/my-calendar', surveyorCalendarRoutes);
 
-// 3. My Jobs
+// 3. My Jobs (both /my-jobs and /jobs supported)
 router.use('/my-jobs', surveyorJobsRoutes);
+router.use('/jobs', surveyorJobsRoutes);
 
 // 4. Site Visits
 router.use('/site-visits', surveyorSiteVisitsRoutes);
