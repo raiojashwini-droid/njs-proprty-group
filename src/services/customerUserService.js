@@ -80,6 +80,7 @@ export const generateActivationToken = (user) => {
     {
       id: user.id,
       email: user.email.toLowerCase().trim(),
+      tokenVersion: typeof user.tokenVersion === 'number' ? user.tokenVersion : 0,
       purpose: 'portal_activation',
     },
     env.JWT_SECRET,

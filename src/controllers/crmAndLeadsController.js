@@ -1,6 +1,8 @@
+import crypto from 'crypto';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { logger } from '../utils/logger.js';
 import { sendWebsiteEnquiryNotificationEmail, sendQuoteProposalEmail } from '../services/emailService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
 import { normalizeLeadStatus } from '../utils/jobStages.js';
@@ -10,6 +12,7 @@ import {
   parseLsdEmailText,
   parseLsdCsvText,
   ingestNormalizedLsdLead,
+  ingestLsdWebhookV02,
 } from '../services/lsdIngestionService.js';
 
 /**
@@ -17,21 +20,33 @@ import {
  */
 export const getCrmAndLeads = async (req, res, next) => {
   try {
-    const { status, source, search, dashboardFilter } = req.query;
+    const { status, source, search, dashboardFilter, needsPropertyDetails, isTestLead, lsdFlagged } = req.query;
     const where = {};
 
     if (dashboardFilter && DASHBOARD_COUNTER_WHERE[dashboardFilter]?.entity === 'lead') {
       Object.assign(where, DASHBOARD_COUNTER_WHERE[dashboardFilter].where);
     }
     if (status) where.status = normalizeLeadStatus(status);
-    if (source) where.source = source.toUpperCase();
+    if (source) where.source = source;
+    if (needsPropertyDetails === 'true') where.needsPropertyDetails = true;
+    if (isTestLead === 'true') where.isTestLead = true;
+    else if (isTestLead === 'false') where.isTestLead = false;
+    if (lsdFlagged === 'true') {
+      where.OR = [{ lsdDuplicate: true }, { lsdDuff: true }, { needsReview: true }];
+    }
     if (search) {
-      where.OR = [
-        { clientName: { contains: search } },
-        { clientEmail: { contains: search } },
-        { propertyAddress: { contains: search } },
-        { postcode: { contains: search } },
-        { reference: { contains: search } },
+      where.AND = [
+        ...(where.AND || []),
+        {
+          OR: [
+            { clientName: { contains: search } },
+            { clientEmail: { contains: search } },
+            { propertyAddress: { contains: search } },
+            { postcode: { contains: search } },
+            { reference: { contains: search } },
+            { externalRef: { contains: search } },
+          ],
+        },
       ];
     }
 
@@ -43,6 +58,7 @@ export const getCrmAndLeads = async (req, res, next) => {
         complaints: { orderBy: { createdAt: 'desc' } },
         quotes: true,
         jobs: { select: { id: true, reference: true }, take: 1, orderBy: { createdAt: 'desc' } },
+        sourceData: true,
       },
       orderBy: { createdAt: 'desc' },
     });
@@ -347,6 +363,41 @@ export const resolveComplaint = async (req, res, next) => {
   }
 };
 
+const constantTimeCompare = (a, b) => {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+};
+
+const verifyLsdApiKey = (req) => {
+  const configuredKey = process.env.LSD_API_KEY || '';
+  const providedKey = req.get('x-lsd-api-key') || '';
+  if (!constantTimeCompare(providedKey, configuredKey)) {
+    logger.warn(`[LSD Webhook] Unauthorized request rejected (IP: ${req.ip || 'unknown'})`);
+    throw ApiError.unauthorized('Invalid or missing X-LSD-API-KEY.');
+  }
+};
+
+const sanitizeWebhookHeaders = (headers = {}) => {
+  const sanitized = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const lower = k.toLowerCase();
+    if (
+      lower === 'x-lsd-api-key' ||
+      lower === 'authorization' ||
+      lower === 'cookie' ||
+      lower === 'x-lsd-secret' ||
+      lower === 'x-webhook-secret'
+    ) {
+      continue;
+    }
+    sanitized[k] = v;
+  }
+  return sanitized;
+};
+
 const verifyLsdSecret = (req) => {
   const configuredSecret = process.env.LSD_WEBHOOK_SECRET || process.env.LSD_INBOUND_EMAIL_SECRET;
   const providedSecret =
@@ -362,37 +413,153 @@ const verifyLsdSecret = (req) => {
 };
 
 /**
- * Webhook / Intake for Local Surveyors Direct (LSD) Leads
+ * Webhook / Intake for Local Surveyors Direct (LSD) Leads (v0.2)
  * Endpoint: POST /api/v1/crm-and-leads/lsd
  */
 export const ingestLsdLead = async (req, res, next) => {
   try {
-    verifyLsdSecret(req);
-    const result = await ingestNormalizedLsdLead(req.body || {}, { ingestionChannel: 'Webhook' });
+    verifyLsdApiKey(req);
 
-    if (result.duplicate) {
+    const payload = req.body && typeof req.body === 'object' ? req.body : {};
+    const rawBody = typeof req.rawBody === 'string' && req.rawBody.length > 0
+      ? req.rawBody
+      : JSON.stringify(payload);
+    const externalRef = payload.id !== undefined && payload.id !== null ? String(payload.id).trim() : null;
+
+    const webhookLog = await prisma.leadWebhookLog.create({
+      data: {
+        source: 'Local Surveyors Direct',
+        externalRef,
+        headersJson: sanitizeWebhookHeaders(req.headers),
+        rawBody,
+        processingResult: 'RECEIVED',
+      },
+    });
+
+    try {
+      const result = await ingestLsdWebhookV02(payload);
+
+      await prisma.leadWebhookLog.update({
+        where: { id: webhookLog.id },
+        data: {
+          leadId: result.lead?.id || null,
+          externalRef: result.lead?.externalRef || externalRef,
+          processingResult: result.processingResult || (result.duplicate ? 'DUPLICATE' : 'PROCESSED'),
+          errorMessage: null,
+        },
+      });
+
       return ApiResponse.success(
         res,
         {
-          lead: result.lead,
-          duplicate: true,
-          duplicateReason: result.duplicateReason,
+          received: true,
+          logId: webhookLog.id,
+          leadId: result.lead?.id || null,
           reference: result.reference,
+          duplicate: Boolean(result.duplicate),
+          duplicateReason: result.duplicateReason || null,
+          processingResult: result.processingResult,
+          source: 'Local Surveyors Direct',
+          emailSent: Boolean(result.emailSent),
+          isTestLead: Boolean(result.isTestLead),
         },
-        result.duplicateReason || 'Duplicate LSD enquiry detected. Existing lead preserved.'
+        result.duplicate
+          ? result.duplicateReason || 'duplicate id'
+          : 'LSD lead ingested'
+      );
+    } catch (procErr) {
+      logger.error(`[LSD Webhook] Processing failed for log #${webhookLog.id}: ${procErr.message}`);
+      await prisma.leadWebhookLog
+        .update({
+          where: { id: webhookLog.id },
+          data: {
+            processingResult: 'FAILED',
+            errorMessage: String(procErr.message || 'Processing error').slice(0, 2000),
+          },
+        })
+        .catch(() => {});
+
+      return ApiResponse.success(
+        res,
+        {
+          received: true,
+          logged: true,
+          logId: webhookLog.id,
+          processingResult: 'FAILED',
+        },
+        'Webhook received and logged (processing deferred)'
       );
     }
+  } catch (error) {
+    next(error);
+  }
+};
 
-    return ApiResponse.created(
-      res,
-      {
-        lead: result.lead,
-        duplicate: false,
-        reference: result.reference,
-        source: 'Local Surveyors Direct',
-        emailSent: Boolean(result.notification?.emailSent),
+/**
+ * Admin: List LSD raw webhook logs
+ * Endpoint: GET /api/v1/crm-and-leads/lsd/webhook-logs
+ */
+export const getLsdWebhookLogs = async (req, res, next) => {
+  try {
+    const { result, limit = '50' } = req.query;
+    const where = {};
+    if (result) where.processingResult = String(result).toUpperCase();
+    const take = Math.min(Math.max(parseInt(limit, 10) || 50, 1), 200);
+
+    const logs = await prisma.leadWebhookLog.findMany({
+      where,
+      include: {
+        lead: { select: { id: true, reference: true, clientName: true, status: true } },
       },
-      'LSD lead ingested successfully and admin notified'
+      orderBy: { receivedAt: 'desc' },
+      take,
+    });
+
+    return ApiResponse.success(res, { logs });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Admin: Reprocess a stored LSD raw webhook log
+ * Endpoint: POST /api/v1/crm-and-leads/lsd/webhook-logs/:id/reprocess
+ */
+export const reprocessLsdWebhookLog = async (req, res, next) => {
+  try {
+    const logId = parseInt(req.params.id, 10);
+    if (!Number.isFinite(logId)) {
+      throw ApiError.badRequest('Invalid webhook log ID');
+    }
+
+    const logRow = await prisma.leadWebhookLog.findUnique({ where: { id: logId } });
+    if (!logRow) {
+      throw ApiError.notFound('Webhook log not found');
+    }
+
+    let parsedPayload;
+    try {
+      parsedPayload = JSON.parse(logRow.rawBody);
+    } catch {
+      throw ApiError.badRequest('Stored rawBody is not valid JSON and cannot be reprocessed');
+    }
+
+    const result = await ingestLsdWebhookV02(parsedPayload);
+    const updatedLog = await prisma.leadWebhookLog.update({
+      where: { id: logId },
+      data: {
+        leadId: result.lead?.id || logRow.leadId,
+        externalRef: result.lead?.externalRef || logRow.externalRef,
+        processingResult: result.processingResult || (result.duplicate ? 'DUPLICATE' : 'PROCESSED'),
+        errorMessage: null,
+        reprocessedAt: new Date(),
+      },
+    });
+
+    return ApiResponse.success(
+      res,
+      { log: updatedLog, result },
+      'Webhook log reprocessed successfully'
     );
   } catch (error) {
     next(error);

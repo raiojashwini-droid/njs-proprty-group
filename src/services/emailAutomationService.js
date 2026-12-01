@@ -1,4 +1,5 @@
 import { prisma } from '../config/db.js';
+import { getCompanyConfig } from '../config/companyConfig.js';
 import { sendViaProvider } from './emailProvider.js';
 import { getLogoUrl, renderEmailLogoHtml } from '../utils/emailLogo.js';
 
@@ -11,20 +12,14 @@ const escapeHtml = (str = '') =>
     .replace(/'/g, '&#39;');
 
 export async function getCompanyEmailSettings() {
-  const rows = await prisma.systemSetting.findMany({
-    where: {
-      key: {
-        in: ['practice_name', 'operations_email', 'operations_phone', 'registered_office_address', 'rics_firm_number'],
-      },
-    },
-  });
-  const map = Object.fromEntries(rows.map((r) => [r.key, r.value]));
+  const cfg = await getCompanyConfig();
   return {
-    companyName: map.practice_name || 'NJS Property Group Ltd',
-    email: map.operations_email || process.env.ENQUIRY_NOTIFICATION_EMAIL || 'info@njspropertygroup.com',
-    phone: map.operations_phone || '0333 305 2777',
-    address: map.registered_office_address || '',
-    ricsFirmNumber: map.rics_firm_number || '',
+    companyName: cfg.companyLegalName,
+    email: cfg.emailInfo,
+    phone: cfg.phoneMain,
+    address: cfg.registeredOfficeAddress,
+    tradingAddress: cfg.tradingAddress,
+    ricsFirmNumber: cfg.ricsFirmNumber,
     logoUrl: getLogoUrl(),
   };
 }

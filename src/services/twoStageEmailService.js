@@ -137,7 +137,7 @@ export function loadServiceAttachments(serviceName) {
   }));
 }
 
-export function renderTemplateStrict(templateStr, vars = {}) {
+export function renderTemplateStrict(templateStr, vars = {}, { allowFallback = false, fallbackValue = 'your survey enquiry' } = {}) {
   let out = String(templateStr || '');
   for (const [k, v] of Object.entries(vars)) {
     if (v !== undefined && v !== null) {
@@ -146,6 +146,9 @@ export function renderTemplateStrict(templateStr, vars = {}) {
   }
   const unresolved = out.match(/\{\{[^}]+\}\}/g);
   if (unresolved && unresolved.length > 0) {
+    if (allowFallback) {
+      return out.replace(/\{\{[^}]+\}\}/g, fallbackValue);
+    }
     throw ApiError.badRequest(`Unresolved template variable(s): ${[...new Set(unresolved)].join(', ')}`);
   }
   return out;
@@ -292,16 +295,27 @@ export async function sendStage1WelcomeEmail({ lead, force = false }) {
   const tpl = await getStageTemplate('STAGE_1_WELCOME');
   if (!tpl.enabled && !force) return { skipped: true, reason: 'Template disabled' };
 
+  const isLsd = lead.source === 'Local Surveyors Direct';
+  const hasAddress = Boolean(String(lead.propertyAddress || '').trim());
+  const isLsdMissingAddress = isLsd && (Boolean(lead.needsPropertyDetails) || !hasAddress);
+
   const vars = {
     customerName: lead.clientName || 'Client',
-    propertyAddress: [lead.propertyAddress, lead.postcode].filter(Boolean).join(', '),
-    service: lead.serviceType || 'RICS Property Survey',
+    propertyAddress: hasAddress
+      ? [lead.propertyAddress, lead.postcode].filter(Boolean).join(', ')
+      : isLsd
+        ? 'your survey enquiry'
+        : [lead.postcode].filter(Boolean).join(', '),
+    service: lead.serviceType || (isLsd ? 'your survey enquiry' : 'RICS Property Survey'),
   };
 
-  const subject = renderTemplateStrict(tpl.subject, vars);
-  const rawBodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
+  const subject = renderTemplateStrict(tpl.subject, vars, { allowFallback: isLsd });
+  const rawBodyHtml = renderTemplateStrict(tpl.bodyHtml, vars, { allowFallback: isLsd });
   const attachments = await loadServiceAttachmentsAsync(lead.serviceType);
-  const bodyHtml = stripAttachmentMentionWhenEmpty(rawBodyHtml, attachments.length);
+  let bodyHtml = stripAttachmentMentionWhenEmpty(rawBodyHtml, attachments.length);
+  if (isLsdMissingAddress) {
+    bodyHtml += `<p>To help us prepare an accurate quotation, please reply to <strong>info@njspropertygroup.com</strong> with the <strong>full property address</strong> and the <strong>survey type</strong> you require.</p>`;
+  }
   const dedupeKey = force
     ? `STAGE_1_WELCOME:lead:${lead.id}:resend:${Date.now()}`
     : `STAGE_1_WELCOME:lead:${lead.id}`;
@@ -314,6 +328,7 @@ export async function sendStage1WelcomeEmail({ lead, force = false }) {
     dedupeKey,
     leadId: lead.id,
     attachments,
+    ...(isLsdMissingAddress ? { replyTo: 'info@njspropertygroup.com' } : {}),
   });
 }
 

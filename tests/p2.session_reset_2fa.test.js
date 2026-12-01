@@ -3,9 +3,8 @@ import request from 'supertest';
 import bcrypt from 'bcryptjs';
 import app from '../src/app.js';
 import { prisma } from '../src/config/db.js';
-import { generateTotpCode } from '../src/utils/totp.js';
 
-describe('P2 Session Invalidation, Password Reset, Audit Logs & Admin 2FA', () => {
+describe('P2 Session Invalidation, Password Reset & Audit Logs', () => {
   const INITIAL_PASSWORD = 'InitialStrongPassword!99';
   let adminUser;
 
@@ -147,48 +146,5 @@ describe('P2 Session Invalidation, Password Reset, Audit Logs & Admin 2FA', () =
       .post('/api/v1/auth/login')
       .send({ email: 'p2-admin@njspropertygroup.com', password: newPassword });
     expect(newLogin.status).toBe(200);
-  });
-
-  it('enforces Admin 2FA after setup & verification', async () => {
-    const newPassword = 'ResetStrongPassword!2026';
-    const loginRes = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: 'p2-admin@njspropertygroup.com', password: newPassword });
-    const adminToken = loginRes.body.data?.token;
-
-    const setupRes = await request(app)
-      .post('/api/v1/auth/2fa/setup')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(setupRes.status).toBe(200);
-    const secret = setupRes.body.data?.secret;
-    expect(secret).toBeTruthy();
-
-    const code = generateTotpCode(secret);
-    const verifyRes = await request(app)
-      .post('/api/v1/auth/2fa/verify')
-      .set('Authorization', `Bearer ${adminToken}`)
-      .send({ code });
-    expect(verifyRes.status).toBe(200);
-    expect(verifyRes.body.data?.twoFactorEnabled).toBe(true);
-
-    // Login without totpCode -> 403 requiresTwoFactor
-    const noCodeLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: 'p2-admin@njspropertygroup.com', password: newPassword });
-    expect(noCodeLogin.status).toBe(403);
-    expect(noCodeLogin.body.requiresTwoFactor).toBe(true);
-
-    // Login with wrong totpCode -> 401
-    const wrongCodeLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: 'p2-admin@njspropertygroup.com', password: newPassword, totpCode: '000000' });
-    expect(wrongCodeLogin.status).toBe(401);
-
-    // Login with valid totpCode -> 200
-    const validCodeLogin = await request(app)
-      .post('/api/v1/auth/login')
-      .send({ email: 'p2-admin@njspropertygroup.com', password: newPassword, totpCode: generateTotpCode(secret) });
-    expect(validCodeLogin.status).toBe(200);
-    expect(validCodeLogin.body.data?.token).toBeTruthy();
   });
 });

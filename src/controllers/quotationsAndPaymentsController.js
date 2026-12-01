@@ -14,7 +14,7 @@ import { notifyAdmins } from '../services/adminNotificationService.js';
 import { transitionJobStage } from '../utils/jobTransitions.js';
 
 /**
- * Superadmin Menu 8: Quotations & Payments (UK 20% VAT, Invoicing, Stripe & BACS)
+ * Superadmin Menu 8: Quotations & Payments (UK 20% VAT, Invoicing & BACS)
  */
 export const getQuotesList = async (req, res, next) => {
   try {
@@ -45,6 +45,15 @@ export const getQuotesList = async (req, res, next) => {
             clientPhone: true,
             propertyAddress: true,
             serviceType: true,
+            sourceData: {
+              select: {
+                lsdEstimate: true,
+                lsdEstimate2: true,
+                lsdFee: true,
+                duff: true,
+                duplicate: true,
+              },
+            },
           },
         },
       },

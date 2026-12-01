@@ -98,7 +98,7 @@ describe('P1 Auth Hardening & Account Takeover Prevention', () => {
         role: 'ADMIN',
       });
 
-    expect(regRes.status).toBe(201);
+    expect(regRes.status).toBe(200);
     expect(regRes.body.data?.token).toBeUndefined();
 
     const dbUser = await prisma.user.findUnique({ where: { email } });

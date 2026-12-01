@@ -42,13 +42,6 @@ const COMPANY_SETTING_KEYS = [
   'vat_status',
   'vat_number',
   'opening_hours',
-  // Legacy keys kept as secondary fallback
-  'practice_name',
-  'operations_email',
-  'operations_phone',
-  'email_from',
-  'company_phone',
-  'footer_text',
 ];
 
 export function resolveVatMetadata(vatStatusRaw, vatNumberRaw = '') {
@@ -94,7 +87,7 @@ export async function getCompanyConfig() {
     }
 
     const companyLegalName =
-      (map.company_legal_name || map.practice_name || DEFAULT_COMPANY_CONFIG.companyLegalName).trim();
+      (map.company_legal_name || DEFAULT_COMPANY_CONFIG.companyLegalName).trim();
     const companyNumber = (map.company_number || DEFAULT_COMPANY_CONFIG.companyNumber).trim();
     const registeredOfficeAddress = (
       map.registered_office_address || DEFAULT_COMPANY_CONFIG.registeredOfficeAddress
@@ -106,8 +99,6 @@ export async function getCompanyConfig() {
     const displayAddress = tradingAddress || registeredOfficeAddress;
     const phoneMain = (
       map.phone_main ||
-      map.operations_phone ||
-      map.company_phone ||
       DEFAULT_COMPANY_CONFIG.phoneMain
     ).trim();
     const phoneMainTel = phoneMain.replace(/[^+\d]/g, '') || DEFAULT_COMPANY_CONFIG.phoneMainTel;
@@ -116,8 +107,6 @@ export async function getCompanyConfig() {
     ).trim();
     const emailInfo = (
       map.email_info ||
-      map.operations_email ||
-      map.email_from ||
       DEFAULT_COMPANY_CONFIG.emailInfo
     ).trim();
     const openingHours = (map.opening_hours || DEFAULT_COMPANY_CONFIG.openingHours).trim();

@@ -94,7 +94,7 @@ export const getJobFile = async (req, res, next) => {
         contact: true,
         agentCompany: true,
         agentContact: true,
-        lead: true,
+        lead: { include: { sourceData: true } },
         quotes: {
           where: { deletedAt: null },
           orderBy: { createdAt: 'desc' },

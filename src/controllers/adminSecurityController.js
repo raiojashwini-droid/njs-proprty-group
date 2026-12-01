@@ -4,11 +4,10 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendViaProvider } from '../services/emailProvider.js';
-import { getEffectiveAdmin2faPolicy, normalizeAdmin2faPolicy } from '../services/admin2faPolicyService.js';
 
 /**
  * POST /api/v1/users-and-roles/admin-team/invite (OWNER only)
- * Creates an individual ADMIN account (OWNER or STAFF) with forced password change & 2FA setup.
+ * Creates an individual ADMIN account (OWNER or STAFF) with forced password change.
  */
 export const inviteAdminUser = async (req, res, next) => {
   try {
@@ -36,9 +35,8 @@ export const inviteAdminUser = async (req, res, next) => {
         adminLevel: level,
         status: 'ACTIVE',
         mustChangePassword: true,
-        require2faSetup: true,
       },
-      select: { id: true, name: true, email: true, role: true, adminLevel: true, status: true, require2faSetup: true },
+      select: { id: true, name: true, email: true, role: true, adminLevel: true, status: true },
     });
 
     const rawToken = crypto.randomBytes(24).toString('hex');
@@ -58,7 +56,7 @@ export const inviteAdminUser = async (req, res, next) => {
       from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
       to: [cleanEmail],
       subject: 'Your NJS Property Group Admin Account Invitation',
-      html: `<p>Hello ${user.name},</p><p>You have been invited as an Admin (${level}). Set your password here: <a href="${setupUrl}">Set Password</a> (expires in 24 hours). You will be required to configure 2FA on first login.</p>`,
+      html: `<p>Hello ${user.name},</p><p>You have been invited as an Admin (${level}). Set your password here: <a href="${setupUrl}">Set Password</a> (expires in 24 hours).</p>`,
       templateKey: 'ADMIN_INVITE',
       recipientRole: 'ADMIN',
     }).catch(() => {});
@@ -108,37 +106,6 @@ export const setAdminStatus = (active) => async (req, res, next) => {
   }
 };
 
-export const resetAdmin2fa = async (req, res, next) => {
-  try {
-    const id = parseInt(req.params.id, 10);
-    if (Number.isNaN(id)) throw ApiError.badRequest('Invalid user ID');
-
-    const updated = await prisma.user.update({
-      where: { id },
-      data: {
-        twoFactorEnabled: false,
-        twoFactorSecret: null,
-        twoFactorBackupCodes: null,
-        require2faSetup: true,
-        tokenVersion: { increment: 1 },
-      },
-      select: { id: true, email: true, twoFactorEnabled: true, require2faSetup: true },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        userId: req.user.id,
-        action: 'ADMIN_2FA_RESET',
-        details: `${req.user.email} reset 2FA for admin ${updated.email} (#${id})`,
-      },
-    });
-
-    return ApiResponse.success(res, { user: updated }, 'Admin 2FA reset; re-setup required on next login');
-  } catch (err) {
-    return next(err);
-  }
-};
-
 export const getAdminActivityLogs = async (req, res, next) => {
   try {
     const { action, userId, dateFrom, dateTo } = req.query;
@@ -162,62 +129,6 @@ export const getAdminActivityLogs = async (req, res, next) => {
     });
 
     return ApiResponse.success(res, { logs, total: logs.length });
-  } catch (err) {
-    return next(err);
-  }
-};
-
-export const getAdmin2faPolicySetting = async (_req, res, next) => {
-  try {
-    const info = await getEffectiveAdmin2faPolicy();
-    return ApiResponse.success(res, info);
-  } catch (err) {
-    return next(err);
-  }
-};
-
-export const updateAdmin2faPolicySetting = async (req, res, next) => {
-  try {
-    const normalizedPolicy = normalizeAdmin2faPolicy(req.body?.policy);
-    if (!normalizedPolicy) {
-      throw ApiError.badRequest('policy must be OFF, OPTIONAL, or REQUIRED.');
-    }
-
-    const password = String(req.body?.password || '');
-    if (!password) {
-      throw ApiError.badRequest('Owner password is required to change the Admin 2FA policy.');
-    }
-
-    const ownerUser = await prisma.user.findUnique({
-      where: { id: req.user.id },
-      select: { id: true, email: true, password: true },
-    });
-    if (!ownerUser || !(await bcrypt.compare(password, ownerUser.password))) {
-      throw ApiError.unauthorized('Invalid owner password.');
-    }
-
-    const previous = await getEffectiveAdmin2faPolicy();
-
-    await prisma.systemSetting.upsert({
-      where: { key: 'admin_2fa_policy' },
-      update: { value: normalizedPolicy, category: 'SECURITY' },
-      create: { key: 'admin_2fa_policy', value: normalizedPolicy, category: 'SECURITY' },
-    });
-
-    await prisma.auditLog.create({
-      data: {
-        userId: req.user.id,
-        action: 'ADMIN_2FA_POLICY_CHANGED',
-        details: `${ownerUser.email} changed admin_2fa_policy from ${previous.policy} to ${normalizedPolicy}`,
-      },
-    });
-
-    const updated = await getEffectiveAdmin2faPolicy();
-    return ApiResponse.success(
-      res,
-      { ...updated, previousPolicy: previous.policy },
-      `Admin 2FA policy updated to ${normalizedPolicy}`
-    );
   } catch (err) {
     return next(err);
   }

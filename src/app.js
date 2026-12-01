@@ -77,8 +77,17 @@ app.use(
   })
 );
 
-// Request parsing
-app.use(express.json({ limit: '10mb' }));
+// Request parsing (capture rawBody on LSD webhook for raw audit logging)
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      if (req.originalUrl && req.originalUrl.includes('/crm-and-leads/lsd')) {
+        req.rawBody = buf.toString('utf8');
+      }
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
 // Ensure UTF-8 charset on all JSON API responses

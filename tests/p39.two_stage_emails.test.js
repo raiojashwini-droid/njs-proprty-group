@@ -95,7 +95,7 @@ describe('P39: Two-Stage Enquiry Welcome & Quote Issued Emails, Templates, Attac
       leadId: lead.id,
       baseFee: 550,
       serviceType: 'RICS Level 3 Building Survey',
-      issuedBy: 'P39 Admin',
+      issuedBy: null,
     });
 
     const stage2Logs = await prisma.emailLog.findMany({

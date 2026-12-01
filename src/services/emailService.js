@@ -477,7 +477,7 @@ export const sendInvoiceReceiptEmail = async ({
   clientName,
   invoiceRef,
   amount,
-  paymentMethod = 'Online Card (Stripe)',
+  paymentMethod = 'Bank Transfer (BACS)',
   propertyAddress,
 }) => {
   const company = await getCompanyConfig();

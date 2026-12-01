@@ -127,6 +127,13 @@ export const issueQuote = async ({
     ],
   };
 
+  const parsedSentById =
+    Number.isInteger(issuedBy) && issuedBy > 0
+      ? issuedBy
+      : typeof issuedBy === 'string' && /^\d+$/.test(issuedBy.trim()) && Number(issuedBy.trim()) > 0
+        ? Number(issuedBy.trim())
+        : null;
+
   const newQuote = await prisma.$transaction(async (tx) => {
     // Supersede old active quotes
     await tx.quote.updateMany({
@@ -154,7 +161,7 @@ export const issueQuote = async ({
         status: 'SENT',
         validUntil: validUntilDate,
         sentAt: new Date(),
-        sentById: issuedBy || null,
+        sentById: parsedSentById,
       },
     });
 

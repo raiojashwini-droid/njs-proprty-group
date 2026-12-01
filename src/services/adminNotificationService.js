@@ -31,12 +31,9 @@ const getFrontendBaseUrl = () => {
 
 export const getAdminOperationsEmail = async () => {
   try {
-    const setting = await prisma.systemSetting.findUnique({
-      where: { key: 'operations_email' },
-      select: { value: true },
-    });
-    const val = String(setting?.value || '').trim();
-    if (val && val.includes('@')) return val;
+    const { getCompanyConfig } = await import('../config/companyConfig.js');
+    const cfg = await getCompanyConfig();
+    if (cfg?.emailInfo && cfg.emailInfo.includes('@')) return cfg.emailInfo;
   } catch {
     // Fallback to env if settings lookup fails
   }

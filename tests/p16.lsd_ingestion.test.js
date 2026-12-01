@@ -22,7 +22,9 @@ const signToken = (user) =>
 describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplication)', () => {
   const suffix = Date.now();
   const prevSecret = process.env.LSD_WEBHOOK_SECRET;
+  const prevApiKey = process.env.LSD_API_KEY;
   const testSecret = `lsd-test-secret-${suffix}`;
+  const testApiKey = `lsd-test-api-key-${suffix}`;
 
   let adminUser;
   let customerUser;
@@ -32,6 +34,7 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
 
   beforeAll(async () => {
     process.env.LSD_WEBHOOK_SECRET = testSecret;
+    process.env.LSD_API_KEY = testApiKey;
     const hash = await bcrypt.hash('TestPass1234!', 10);
 
     adminUser = await prisma.user.create({
@@ -63,6 +66,11 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
     } else {
       process.env.LSD_WEBHOOK_SECRET = prevSecret;
     }
+    if (prevApiKey === undefined) {
+      delete process.env.LSD_API_KEY;
+    } else {
+      process.env.LSD_API_KEY = prevApiKey;
+    }
 
     if (createdEmails.length) {
       const leads = await prisma.lead.findMany({
@@ -83,11 +91,11 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
     }
   });
 
-  it('rejects webhook with invalid secret (401) and non-admin import (403)', async () => {
+  it('rejects webhook with invalid X-LSD-API-KEY (401) and non-admin import (403)', async () => {
     const badSecret = await request(app)
       .post('/api/v1/crm-and-leads/lsd')
-      .set('x-lsd-secret', 'wrong-secret')
-      .send({ clientName: 'Test', clientEmail: 'test@example.com' });
+      .set('X-LSD-API-KEY', 'wrong-key')
+      .send({ first_name: 'Test', email: 'test@example.com' });
     expect(badSecret.status).toBe(401);
 
     const custImport = await request(app)
@@ -106,33 +114,38 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
 
     const first = await request(app)
       .post('/api/v1/crm-and-leads/lsd')
-      .set('x-lsd-secret', testSecret)
+      .set('X-LSD-API-KEY', testApiKey)
       .send({
-        externalRef: extRef,
-        clientName: 'Oliver Webhook',
-        clientEmail: email,
-        clientPhone: '07700900111',
-        propertyAddress: '42 Oakwood Ave, Ealing',
+        id: extRef,
+        first_name: 'Oliver',
+        last_name: 'Webhook',
+        email,
+        telephone: '07700900111',
         postcode: 'W5 2AA',
-        serviceType: 'RICS Level 2 Home Survey',
-        notes: 'Agent holds keys',
+        service: 'Level 2 Homebuyer Survey',
+        extra: '42 Oakwood Ave, Ealing\nAgent holds keys',
       });
-    expect(first.status).toBe(201);
+    expect(first.status).toBe(200);
     expect(first.body.data.duplicate).toBe(false);
-    expect(first.body.data.lead.source).toBe('Local Surveyors Direct');
-    expect(first.body.data.lead.externalRef).toBe(extRef);
+    expect(first.body.data.source).toBe('Local Surveyors Direct');
+    expect(first.body.data.leadId).toBeTruthy();
+
+    const createdLead = await prisma.lead.findUnique({ where: { id: first.body.data.leadId } });
+    expect(createdLead?.source).toBe('Local Surveyors Direct');
+    expect(createdLead?.externalRef).toBe(extRef);
 
     const afterFirstNotifs = await prisma.notification.count({ where: { role: 'ADMIN' } });
     expect(afterFirstNotifs).toBe(beforeNotifs + 1);
 
-    // Second call with same externalRef -> duplicate flagged, no extra notification
+    // Second call with same id -> duplicate flagged, no extra notification
     const second = await request(app)
       .post('/api/v1/crm-and-leads/lsd')
-      .set('x-lsd-secret', testSecret)
+      .set('X-LSD-API-KEY', testApiKey)
       .send({
-        externalRef: extRef,
-        clientName: 'Oliver Webhook',
-        clientEmail: email,
+        id: extRef,
+        first_name: 'Oliver',
+        last_name: 'Webhook',
+        email,
         postcode: 'W5 2AA',
       });
     expect(second.status).toBe(200);

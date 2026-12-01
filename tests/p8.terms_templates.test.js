@@ -154,7 +154,44 @@ describe('P8 Real Client Terms Templates & Signed PDF Generation', () => {
     expect(previewRes.body.data.renderedContent).toContain('NJS Property Group Ltd');
     expect(previewRes.body.data.renderedContent).not.toMatch(/\{\{[^}]+\}\}/);
 
-    // 2. Admin issues terms -> stored in DB with templateId, templateVersion, rendered content
+    // 2. Complete valuation schedule & assign verified valuer before issuing level_2_with_valuation
+    const valuer = await prisma.user.create({
+      data: {
+        name: 'P8 Verified Valuer',
+        email: `p8-valuer-${Date.now()}@test.local`,
+        password: await bcrypt.hash('TestPass123!', 10),
+        role: 'SURVEYOR',
+        status: 'ACTIVE',
+        surveyorProfile: {
+          create: {
+            accreditation: 'MRICS',
+            ricsNumber: '654321',
+            isVerifiedValuer: true,
+            valuerRegistrationNumber: 'VRS-112233',
+          },
+        },
+      },
+    });
+    await request(app)
+      .patch(`/api/v1/terms-and-documents/jobs/${job.id}/valuation-schedule`)
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        valuationSchedule: {
+          jobReference: job.reference,
+          propertyExtent: 'Main dwelling and garden',
+          intendedUsers: customerA.name,
+          purpose: 'Private purchase Market Valuation',
+          basisCurrency: 'Market Value in GBP',
+          tenure: 'Freehold',
+          leaseTerms: 'N/A (Freehold)',
+          specialAssumptions: 'None',
+          restrictions: 'Standard visual inspection limitations',
+          conflictsAndReferrals: 'None',
+        },
+        valuerId: valuer.id,
+      });
+
+    // Admin issues terms -> stored in DB with templateId, templateVersion, rendered content
     const issueRes = await request(app)
       .post('/api/v1/terms-and-documents')
       .set('Authorization', `Bearer ${adminToken}`)

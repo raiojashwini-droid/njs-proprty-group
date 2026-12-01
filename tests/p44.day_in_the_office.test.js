@@ -6,6 +6,7 @@ import { prisma } from '../src/config/db.js';
 import { issueQuote } from '../src/services/quoteService.js';
 
 describe('P44: "A Day in the Office" E2E + OWNER/STAFF RBAC + Historical Isolation + Security Re-Check', () => {
+  let ownerId;
   let ownerToken;
   let staffToken;
   let surveyorToken;
@@ -29,6 +30,7 @@ describe('P44: "A Day in the Office" E2E + OWNER/STAFF RBAC + Historical Isolati
       update: { password: pwdHash, role: 'ADMIN', adminLevel: 'OWNER', status: 'ACTIVE', require2faSetup: false, twoFactorEnabled: false },
       create: { name: 'P44 Owner', email: 'p44-owner@test.local', password: pwdHash, role: 'ADMIN', adminLevel: 'OWNER', status: 'ACTIVE' },
     });
+    ownerId = owner.id;
 
     const staff = await prisma.user.upsert({
       where: { email: 'p44-staff@test.local' },
@@ -96,7 +98,7 @@ describe('P44: "A Day in the Office" E2E + OWNER/STAFF RBAC + Historical Isolati
       leadId: lead.id,
       baseFee: 500,
       serviceType: 'RICS Level 2 Home Survey',
-      issuedBy: 'P44 Owner',
+      issuedBy: ownerId,
     });
     const quoteId = issued.quote.id;
 
@@ -155,7 +157,7 @@ describe('P44: "A Day in the Office" E2E + OWNER/STAFF RBAC + Historical Isolati
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({
         surveyorId,
-        inspectionDate: '2026-12-15',
+        inspectionDate: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
         inspectionTime: '10:00 AM - 12:00 PM',
       });
     expect(assignRes.status).toBe(200);

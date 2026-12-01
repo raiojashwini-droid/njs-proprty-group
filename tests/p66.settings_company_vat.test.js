@@ -102,6 +102,10 @@ describe('P66 Settings: Company, RICS & VAT Validation, Concurrency, Audit & RBA
     expect(badVat.status).toBe(400);
 
     // 4. Fetch current updatedAt & save valid values (spaces in VAT normalized)
+    await prisma.systemSetting.deleteMany({
+      where: { key: { in: ['rics_firm_number', 'vat_number'] } },
+    });
+
     const get1 = await request(app)
       .get('/api/v1/settings')
       .set('Authorization', `Bearer ${ownerToken}`);

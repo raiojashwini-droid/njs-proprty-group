@@ -141,7 +141,7 @@ export const postQuoteAccept = async (req, res, next) => {
         data: {
           reference: jobRef,
           leadId: lead.id,
-          clientId: customerUser?.id || null,
+          clientId: customerUser?.status === 'ACTIVE' ? customerUser.id : null,
           clientName: data.customerName,
           clientEmail: data.customerEmail.toLowerCase(),
           clientPhone: data.customerPhone || null,

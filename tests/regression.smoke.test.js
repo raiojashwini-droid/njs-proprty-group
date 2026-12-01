@@ -201,12 +201,13 @@ describe('P0 Regression Smoke Tests (Happy Path Across All 9 Flows)', () => {
       .send({ bacsRef: 'SMOKE-BACS-001' });
     expect(settleRes.status).toBe(200);
 
+    const futureDate = new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
     const assignRes = await request(app)
       .patch(`/api/v1/survey-jobs/${createdJobId}/assign-surveyor`)
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         surveyorId: surveyorUser.id,
-        inspectionDate: '2026-12-10',
+        inspectionDate: futureDate,
         inspectionTime: '10:00 - 13:00',
       });
     expect(assignRes.status).toBe(200);
