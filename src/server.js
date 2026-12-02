@@ -7,6 +7,7 @@ import { prisma } from './config/db.js';
 import { logger } from './utils/logger.js';
 import { startBookingReminderScheduler } from './services/bookingReminderJob.js';
 import { startPropertyPulseScheduler } from './services/propertyPulseService.js';
+import { getEffectiveAdmin2faPolicy } from './services/admin2faPolicyService.js';
 import { checkLogoReachability } from './utils/emailLogo.js';
 
 const PORT = env.PORT || 5000;
@@ -41,6 +42,10 @@ async function bootstrap() {
       await prisma.$queryRaw`SELECT 1`;
       dbConnected = true;
       migrationsPending = await checkPendingMigrations();
+      const twoFaInfo = await getEffectiveAdmin2faPolicy();
+      if (twoFaInfo.isProduction && twoFaInfo.policy === 'OFF') {
+        logger.warn('[SECURITY WARNING] Admin two-factor authentication is OFF in production.');
+      }
     } catch (dbErr) {
       dbConnected = false;
       logger.error(`Database unreachable at startup (server will stay alive with /api/v1/health returning 503): ${dbErr.message}`);

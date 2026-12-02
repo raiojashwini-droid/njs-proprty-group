@@ -7,12 +7,16 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import {
   ATTACHMENT_CATEGORIES,
   PROTECTED_ATTACHMENTS_DIR,
+  WELCOME_SERVICE_SPECS,
   ensureStageTemplatesSeeded,
+  getWelcomeServiceMapping,
   loadServiceAttachmentsAsync,
   renderTemplateStrict,
+  renderWelcomeEmailForService,
+  sendStage1WelcomeEmail,
   stripAttachmentMentionWhenEmpty,
 } from '../services/twoStageEmailService.js';
-import { getResend } from '../services/emailService.js';
+import { getResend, getFrontendBaseUrl } from '../services/emailService.js';
 import { STORAGE_ROOT, ensureDir, toRelativeStoragePath } from '../utils/fileStorage.js';
 
 const SERVICE_SLUGS = ATTACHMENT_CATEGORIES.map((c) => c.slug);
@@ -50,7 +54,136 @@ function storeProtectedAttachmentFile(serviceSlug, file) {
 export const listStageTemplates = async (req, res, next) => {
   try {
     const templates = await ensureStageTemplatesSeeded();
-    return ApiResponse.success(res, { templates });
+    const serviceMapping = await getWelcomeServiceMapping();
+    const serviceSpecs = Object.values(WELCOME_SERVICE_SPECS).map((s) => ({
+      slug: s.slug,
+      stageKey: s.stageKey,
+      name: s.name,
+      subjectAssumed: Boolean(s.subjectAssumed),
+      requiresAttachment: Boolean(s.requiresAttachment),
+      attachmentSlug: s.attachmentSlug,
+    }));
+    return ApiResponse.success(res, { templates, serviceSpecs, serviceMapping });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const updateWelcomeServiceMapping = async (req, res, next) => {
+  try {
+    const { mapping } = req.body || {};
+    if (!mapping || typeof mapping !== 'object' || Array.isArray(mapping)) {
+      throw ApiError.badRequest('mapping object is required.');
+    }
+    const allowedTargets = new Set([...Object.keys(WELCOME_SERVICE_SPECS), null, '']);
+    const cleaned = {};
+    for (const [k, v] of Object.entries(mapping)) {
+      const key = String(k).trim();
+      if (!key) continue;
+      const val = v === '' || v === null || v === undefined ? null : String(v).trim();
+      if (!allowedTargets.has(val)) {
+        throw ApiError.badRequest(`Invalid target template slug "${val}" for "${key}".`);
+      }
+      cleaned[key] = val;
+    }
+
+    await prisma.systemSetting.upsert({
+      where: { key: 'welcome_service_mapping' },
+      update: { value: JSON.stringify(cleaned) },
+      create: { key: 'welcome_service_mapping', value: JSON.stringify(cleaned) },
+    });
+
+    const updatedMapping = await getWelcomeServiceMapping();
+    return ApiResponse.success(res, { serviceMapping: updatedMapping }, 'Service welcome mapping updated');
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const previewStageTemplate = async (req, res, next) => {
+  try {
+    const { stageKey } = req.params;
+    const { subject, bodyHtml, accountStatus = 'PENDING' } = req.body || {};
+    await ensureStageTemplatesSeeded();
+    const tpl = await prisma.emailTemplate.findUnique({ where: { stageKey } });
+    if (!tpl) throw ApiError.notFound(`Template ${stageKey} not found`);
+
+    const spec = Object.values(WELCOME_SERVICE_SPECS).find((s) => s.stageKey === stageKey);
+    if (spec) {
+      const rendered = await renderWelcomeEmailForService({
+        serviceSlug: spec.slug,
+        lead: {
+          clientName: req.user?.name || 'Alex Morgan',
+          propertyAddress: '10 High Street, Ealing',
+          postcode: 'W5 2AA',
+        },
+        user: {
+          id: req.user?.id || 1,
+          email: req.user?.email || 'client@example.com',
+          name: req.user?.name || 'Alex Morgan',
+          status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'PENDING',
+        },
+        templateOverride:
+          subject !== undefined || bodyHtml !== undefined
+            ? {
+                subject: subject !== undefined ? String(subject) : tpl.subject,
+                bodyHtml: bodyHtml !== undefined ? String(bodyHtml) : tpl.bodyHtml,
+              }
+            : null,
+      });
+
+      return ApiResponse.success(res, {
+        stageKey,
+        serviceSlug: spec.slug,
+        subject: rendered.subject,
+        html: rendered.fullHtml,
+        missingAttachment: rendered.missingAttachment,
+        subjectAssumed: Boolean(spec.subjectAssumed),
+        attachmentsCount: rendered.attachments.length,
+        attachedFilenames: rendered.attachments.map((a) => a.filename),
+      });
+    }
+
+    const sampleVars = {
+      customerName: req.user?.name || 'Alex Morgan',
+      propertyAddress: '10 High Street, Ealing, W5 2AA',
+      service: 'RICS Level 2 Home Survey',
+      fee: '£660.00',
+      link: `${getFrontendBaseUrl()}/customer/quotations`,
+    };
+    const renderedSubject = renderTemplateStrict(subject !== undefined ? String(subject) : tpl.subject, sampleVars);
+    const renderedBody = renderTemplateStrict(bodyHtml !== undefined ? String(bodyHtml) : tpl.bodyHtml, sampleVars);
+
+    return ApiResponse.success(res, {
+      stageKey,
+      subject: renderedSubject,
+      html: renderedBody,
+      missingAttachment: false,
+      attachmentsCount: 0,
+      attachedFilenames: [],
+    });
+  } catch (err) {
+    return next(err);
+  }
+};
+
+export const sendManualWelcomeEmail = async (req, res, next) => {
+  try {
+    const { leadId, serviceSlug } = req.body || {};
+    const id = parseInt(leadId, 10);
+    if (Number.isNaN(id)) throw ApiError.badRequest('Valid leadId is required.');
+    if (!serviceSlug || !WELCOME_SERVICE_SPECS[serviceSlug]) {
+      throw ApiError.badRequest(`Valid serviceSlug is required (${Object.keys(WELCOME_SERVICE_SPECS).join(', ')}).`);
+    }
+    const lead = await prisma.lead.findUnique({ where: { id } });
+    if (!lead) throw ApiError.notFound('Lead not found.');
+
+    const result = await sendStage1WelcomeEmail({
+      lead,
+      force: true,
+      manualServiceSlug: serviceSlug,
+    });
+    return ApiResponse.success(res, result, 'Manual welcome email processed');
   } catch (err) {
     return next(err);
   }
@@ -83,31 +216,50 @@ export const updateStageTemplate = async (req, res, next) => {
 export const testSendStageTemplate = async (req, res, next) => {
   try {
     const { stageKey } = req.params;
-    const { serviceSlug = 'level-2', vars: customVars = {} } = req.body || {};
+    const { serviceSlug, vars: customVars = {}, accountStatus = 'PENDING' } = req.body || {};
     await ensureStageTemplatesSeeded();
     const tpl = await prisma.emailTemplate.findUnique({ where: { stageKey } });
     if (!tpl) throw ApiError.notFound(`Template ${stageKey} not found`);
 
-    const cat = ATTACHMENT_CATEGORIES.find((c) => c.slug === serviceSlug) || ATTACHMENT_CATEGORIES[0];
-    const sampleVars = {
-      customerName: req.user.name || 'Test Client',
-      propertyAddress: '10 High Street, Ealing, W5 2AA',
-      service: cat.label,
-      fee: '£660.00',
-      link: 'https://njspropertygroup.com/customer/my-quotations',
-      ...customVars,
-    };
+    const welcomeSpec = Object.values(WELCOME_SERVICE_SPECS).find((s) => s.stageKey === stageKey);
+    let renderedSubject;
+    let renderedBody;
+    let attachments = [];
+    let resolvedSlug = serviceSlug || 'valuation';
 
-    // Unresolved variables must block sending
-    const renderedSubject = renderTemplateStrict(tpl.subject, sampleVars);
-    const rawBody = renderTemplateStrict(tpl.bodyHtml, sampleVars);
-
-    const attachments =
-      stageKey === 'STAGE_1_WELCOME' ? await loadServiceAttachmentsAsync(cat.slug) : [];
-    const renderedBody =
-      stageKey === 'STAGE_1_WELCOME'
-        ? stripAttachmentMentionWhenEmpty(rawBody, attachments.length)
-        : rawBody;
+    if (welcomeSpec) {
+      resolvedSlug = welcomeSpec.slug;
+      const rendered = await renderWelcomeEmailForService({
+        serviceSlug: welcomeSpec.slug,
+        lead: {
+          clientName: req.user.name || 'Test Client',
+          propertyAddress: '10 High Street, Ealing',
+          postcode: 'W5 2AA',
+        },
+        user: {
+          id: req.user.id,
+          email: req.user.email,
+          name: req.user.name || 'Test Client',
+          status: accountStatus === 'ACTIVE' ? 'ACTIVE' : 'PENDING',
+        },
+      });
+      renderedSubject = rendered.subject;
+      renderedBody = rendered.fullHtml;
+      attachments = rendered.attachments;
+    } else {
+      const cat = ATTACHMENT_CATEGORIES.find((c) => c.slug === serviceSlug) || ATTACHMENT_CATEGORIES[0];
+      resolvedSlug = cat.slug;
+      const sampleVars = {
+        customerName: req.user.name || 'Test Client',
+        propertyAddress: '10 High Street, Ealing, W5 2AA',
+        service: cat.label,
+        fee: '£660.00',
+        link: `${getFrontendBaseUrl()}/customer/quotations`,
+        ...customVars,
+      };
+      renderedSubject = renderTemplateStrict(tpl.subject, sampleVars);
+      renderedBody = renderTemplateStrict(tpl.bodyHtml, sampleVars);
+    }
 
     const resend = getResend();
     let dispatched = false;
@@ -127,7 +279,7 @@ export const testSendStageTemplate = async (req, res, next) => {
       subject: renderedSubject,
       html: renderedBody,
       dispatched,
-      serviceSlug: cat.slug,
+      serviceSlug: resolvedSlug,
       attachmentsCount: attachments.length,
       attachedFilenames: attachments.map((a) => a.filename),
     });

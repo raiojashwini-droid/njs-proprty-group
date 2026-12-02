@@ -155,6 +155,7 @@ export const executeDigitalSignature = async (req, res, next) => {
       customerPhone,
       correspondenceAddress,
       secondCustomerName,
+      agreedToTerms,
       confirmations,
       earlyStartRequested,
       customerOrderFields,
@@ -163,6 +164,20 @@ export const executeDigitalSignature = async (req, res, next) => {
     const userId = req.user?.id;
     const userEmail = (req.user?.email || '').toLowerCase().trim();
     const isAdmin = req.user?.role === 'ADMIN' || req.user?.role === 'SUPER_ADMIN';
+
+    if (agreedToTerms === false) {
+      throw ApiError.badRequest('You must agree to the Terms of Engagement before signing.');
+    }
+    if (confirmations !== undefined) {
+      const confirmedValues = Array.isArray(confirmations)
+        ? confirmations.filter(Boolean)
+        : confirmations && typeof confirmations === 'object'
+        ? Object.values(confirmations).filter(Boolean)
+        : [];
+      if (confirmedValues.length < REQUIRED_CONFIRMATIONS.length) {
+        throw ApiError.badRequest('All three client contract confirmations must be ticked before signing.');
+      }
+    }
 
     let term = null;
     if (!isNaN(termId) && termId > 0) {
@@ -213,35 +228,35 @@ export const executeDigitalSignature = async (req, res, next) => {
     let updatedTerm = null;
     let activeJobForPdf = term?.job || null;
     if (term) {
-      if (customerSupplied.customerPhone && term.jobId) {
-        await prisma.job.update({
-          where: { id: term.jobId },
-          data: { clientPhone: customerSupplied.customerPhone },
-        }).catch(() => {});
-      }
       const earlyStartBool = Boolean(earlyStartRequested);
-      updatedTerm = await prisma.term.update({
-        where: { id: term.id },
-        data: {
-          signed: true,
-          content: finalContent,
-          signatureData: signatureData || req.user?.name || 'Digitally Signed',
-          signedAt,
-          signerIp,
-          signerUserAgent,
-          tamperAuditHash,
-          confirmationsJson: confirmations || null,
-          earlyStartRequested: earlyStartBool,
-          earlyStartRequestedAt: earlyStartBool ? signedAt : null,
-          earlyStartIp: earlyStartBool ? String(signerIp).slice(0, 64) : null,
-          customerOrderFieldsJson: customerOrderFields || customerSupplied || null,
-          valuationScheduleSnapshotJson: term.job?.valuationScheduleJson || null,
-        },
-      });
+      updatedTerm = await prisma.$transaction(async (tx) => {
+        if (customerSupplied.customerPhone && term.jobId) {
+          await tx.job.update({
+            where: { id: term.jobId },
+            data: { clientPhone: customerSupplied.customerPhone },
+          });
+        }
+        const savedTerm = await tx.term.update({
+          where: { id: term.id },
+          data: {
+            signed: true,
+            content: finalContent,
+            signatureData: signatureData || req.user?.name || 'Digitally Signed',
+            signedAt,
+            signerIp,
+            signerUserAgent,
+            tamperAuditHash,
+            confirmationsJson: confirmations || null,
+            earlyStartRequested: earlyStartBool,
+            earlyStartRequestedAt: earlyStartBool ? signedAt : null,
+            earlyStartIp: earlyStartBool ? String(signerIp).slice(0, 64) : null,
+            customerOrderFieldsJson: customerOrderFields || customerSupplied || null,
+            valuationScheduleSnapshotJson: term.job?.valuationScheduleJson || null,
+          },
+        });
 
-      // Advance job stage to TERMS_SIGNED after Term is recorded in DB
-      if (term.jobId) {
-        try {
+        // Advance job stage to TERMS_SIGNED atomically in same DB transaction
+        if (term.jobId) {
           if (term.job?.stage === 'QUOTE_ISSUED') {
             await transitionJobStage({
               jobId: term.jobId,
@@ -249,6 +264,7 @@ export const executeDigitalSignature = async (req, res, next) => {
               userId: userId || null,
               allowSkipIfLower: true,
               reason: 'Auto-confirmed quotation acceptance prior to Terms signature.',
+              tx,
             });
           }
           await transitionJobStage({
@@ -257,11 +273,11 @@ export const executeDigitalSignature = async (req, res, next) => {
             userId: userId || null,
             allowSkipIfLower: true,
             reason: `RICS Terms of Engagement digitally signed by ${req.user?.name || 'Client'}.`,
+            tx,
           });
-        } catch (err) {
-          console.error('[Terms Job stage update error]:', err.message);
         }
-      }
+        return savedTerm;
+      });
     } else {
       // Find matching job for user (strictly by clientId) to create/sign a real term
       const matchingJob = await prisma.job.findFirst({
@@ -386,77 +402,101 @@ export const executeDigitalSignature = async (req, res, next) => {
       }
     }
 
-    // Dispatch Terms Signed Confirmation Email to Customer & CC Admin
+    // Dispatch single Terms Accepted & Signed Confirmation Email (idempotent per jobId + termId)
     let emailSent = false;
     let emailError = null;
+    let deduplicated = false;
     try {
-      const recipientEmail = userEmail || req.user?.email || term?.clientEmail || term?.job?.clientEmail;
-      const clientDisplayName = bodyClientName || req.user?.name || term?.clientName || term?.job?.clientName || 'Valued Client';
-      const resolvedJobRef = term?.job?.reference || `JOB-2026-${termId || id || 'NJS'}`;
-      const resolvedSurveyType = surveyType || term?.job?.serviceType || 'RICS Property Survey';
-      const resolvedProperty = property || term?.job?.propertyAddress || 'Property Address Not Available';
+      const finalTermId = updatedTerm?.id || term?.id || termId;
+      const finalJobId = updatedTerm?.jobId || term?.jobId || activeJobForPdf?.id || null;
+      const dedupeKey = finalJobId
+        ? `TERMS_SIGNED:job:${finalJobId}:term:${finalTermId}`
+        : `TERMS_SIGNED:term:${finalTermId}`;
 
-      if (recipientEmail && recipientEmail.includes('@')) {
-        const emailRes = await sendTermsSignedEmail({
-          to: recipientEmail,
-          clientName: clientDisplayName,
-          jobRef: resolvedJobRef,
-          surveyType: resolvedSurveyType,
-          propertyAddress: resolvedProperty,
-          signedAt,
-          signerIp,
-          tamperAuditHash,
-        });
-        emailSent = Boolean(emailRes?.success);
-        emailError = emailRes?.error || null;
-      }
+      const existingEmailLog = await prisma.emailLog.findUnique({ where: { dedupeKey } });
+      if (existingEmailLog) {
+        deduplicated = true;
+      } else {
+        const recipientEmail = userEmail || req.user?.email || updatedTerm?.clientEmail || term?.clientEmail || term?.job?.clientEmail;
+        const clientDisplayName =
+          bodyClientName || req.user?.name || updatedTerm?.clientName || term?.clientName || term?.job?.clientName || 'Valued Client';
+        const resolvedJobRef = activeJobForPdf?.reference || term?.job?.reference || `JOB-2026-${finalJobId || finalTermId || 'NJS'}`;
+        const resolvedSurveyType = surveyType || activeJobForPdf?.serviceType || term?.job?.serviceType || 'RICS Property Survey';
+        const resolvedProperty = property || activeJobForPdf?.propertyAddress || term?.job?.propertyAddress || 'Property Address Not Available';
 
-      // In-App Notifications for Customer & Admin
-      if (userId) {
-        prisma.notification.create({
-          data: {
-            userId,
-            role: 'CUSTOMER',
-            title: `✓ RICS Terms of Engagement Executed`,
-            desc: `Your electronic contract has been confirmed. Next step: settle the invoice to unlock booking.`,
-            type: 'terms',
-            link: '/customer/invoices-and-payments',
-          },
-        }).catch(async (err) => {
-          console.error('[Customer Terms Signed Notification error]:', err.message);
-          const targetJobId = term?.jobId || updatedTerm?.jobId;
-          if (targetJobId) {
-            await prisma.auditLog.create({
-              data: {
-                jobId: targetJobId,
-                userId,
-                action: 'NOTIFICATION_DISPATCH_FAILED',
-                details: `Failed to dispatch customer terms signed notification: ${err.message}`,
-              },
-            }).catch((ae) => console.error('[AuditLog fallback error]:', ae.message));
-          }
-        });
-      }
-
-      notifyAdmins('TERMS_SIGNED', {
-        customerName: clientDisplayName,
-        jobReference: resolvedJobRef,
-        summary: `Client signed RICS Terms of Engagement for ${resolvedProperty} (Ref: ${resolvedJobRef}).`,
-        link: '/admin/terms',
-      }).catch(async (err) => {
-        console.error('[Admin Terms Signed Notification error]:', err.message);
-        const targetJobId = term?.jobId || updatedTerm?.jobId;
-        if (targetJobId) {
-          await prisma.auditLog.create({
-            data: {
-              jobId: targetJobId,
-              userId: userId || null,
-              action: 'NOTIFICATION_DISPATCH_FAILED',
-              details: `Failed to dispatch admin terms signed notification: ${err.message}`,
-            },
-          }).catch((ae) => console.error('[AuditLog fallback error]:', ae.message));
+        let agreedFee = null;
+        if (finalJobId) {
+          const [acceptedQ, jobInv] = await Promise.all([
+            prisma.quote.findFirst({ where: { jobId: finalJobId, status: 'ACCEPTED' }, orderBy: { updatedAt: 'desc' } }),
+            prisma.invoice.findFirst({ where: { jobId: finalJobId }, orderBy: { updatedAt: 'desc' } }),
+          ]);
+          agreedFee = acceptedQ?.totalAmount || jobInv?.total || null;
         }
-      });
+
+        if (recipientEmail && recipientEmail.includes('@')) {
+          const emailRes = await sendTermsSignedEmail({
+            to: recipientEmail,
+            clientName: clientDisplayName,
+            jobRef: resolvedJobRef,
+            surveyType: resolvedSurveyType,
+            propertyAddress: resolvedProperty,
+            signedAt,
+            signerIp,
+            tamperAuditHash,
+            totalFee: agreedFee,
+            signedPdfUrl,
+          });
+          emailSent = Boolean(emailRes?.success);
+          emailError = emailRes?.error || null;
+
+          await prisma.emailLog
+            .create({
+              data: {
+                jobId: finalJobId,
+                recipientEmail,
+                recipientRole: 'CUSTOMER',
+                templateKey: 'TERMS_SIGNED',
+                dedupeKey,
+                status: emailSent ? 'SENT' : 'FAILED',
+                provider: emailRes?.provider || 'resend',
+                subject: emailRes?.subject || `Terms accepted and signed: ${resolvedProperty} — NJS Property Group`,
+                htmlBody: emailRes?.html || '<p>Terms accepted and signed</p>',
+                errorMessage: emailError || null,
+              },
+            })
+            .catch((logErr) => {
+              if (logErr?.code === 'P2002') deduplicated = true;
+            });
+        }
+
+        if (!deduplicated) {
+          if (userId) {
+            prisma.notification
+              .create({
+                data: {
+                  userId,
+                  role: 'CUSTOMER',
+                  title: '✓ Terms accepted and signed',
+                  desc: `Your electronic contract has been confirmed. Next step: settle the invoice to unlock booking.`,
+                  type: 'terms',
+                  link: '/customer/invoices-and-payments',
+                },
+              })
+              .catch(() => {});
+          }
+
+          await notifyAdmins(
+            'TERMS_SIGNED',
+            {
+              customerName: clientDisplayName,
+              jobReference: resolvedJobRef,
+              summary: `Client signed RICS Terms of Engagement for ${resolvedProperty} (Ref: ${resolvedJobRef}).`,
+              link: '/admin/terms',
+            },
+            { skipEmail: true }
+          ).catch(() => {});
+        }
+      }
     } catch (emailErr) {
       console.error('[sendTermsSignedEmail] error:', emailErr.message);
     }
@@ -469,6 +509,7 @@ export const executeDigitalSignature = async (req, res, next) => {
         signedDocumentId,
         emailSent,
         emailError,
+        deduplicated,
       },
       'Terms of Engagement executed successfully. Your survey appointment is now being booked!'
     );

@@ -66,11 +66,11 @@ export const signTerms = async (req, res, next) => {
       },
     });
 
-    // If job was in PAID stage, update to ACCEPTED
-    if (term.job.stage === 'PAID') {
+    // Advance job to TERMS_SIGNED immediately upon signing
+    if (term.jobId && ['ENQUIRY', 'QUOTE_ISSUED', 'QUOTE_ACCEPTED'].includes(term.job?.stage)) {
       await prisma.job.update({
         where: { id: term.jobId },
-        data: { stage: 'ACCEPTED' },
+        data: { stage: 'TERMS_SIGNED' },
       });
     }
 

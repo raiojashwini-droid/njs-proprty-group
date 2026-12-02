@@ -452,34 +452,39 @@ export const settleBacsPayment = async (req, res, next) => {
       );
     }
 
-    const updated = await prisma.invoice.update({
-      where: { id: invoiceId },
-      data: {
-        status: 'PAID',
-        paymentMethod: 'BACS_TRANSFER',
-        bacsReference: resolvedRef,
-        paidAt: resolvedDate,
-      },
-    });
+    const updated = await prisma.$transaction(async (tx) => {
+      const invUpdated = await tx.invoice.update({
+        where: { id: invoiceId },
+        data: {
+          status: 'PAID',
+          paymentMethod: 'BACS_TRANSFER',
+          bacsReference: resolvedRef,
+          paidAt: resolvedDate,
+        },
+      });
 
-    // Advance job to PAID (explicit, idempotent, audit-logged; never goes backwards)
-    if (invoice.jobId) {
-      await transitionJobStage({
-        jobId: invoice.jobId,
-        targetStage: 'PAID',
-        userId: req.user?.id || null,
-        allowSkipIfLower: true,
-        reason: `BACS payment £${received.toFixed(2)} verified & settled by admin (Ref: ${resolvedRef}).`,
-      }).catch((err) => console.error('[BACS stage transition error]:', err.message));
-    }
+      // Advance job to PAID atomically in same transaction (never depends on notifications)
+      if (invoice.jobId) {
+        await transitionJobStage({
+          jobId: invoice.jobId,
+          targetStage: 'PAID',
+          userId: req.user?.id || null,
+          allowSkipIfLower: true,
+          reason: `BACS payment £${received.toFixed(2)} verified & settled by admin (Ref: ${resolvedRef}).`,
+          tx,
+        });
+      }
 
-    await prisma.auditLog.create({
-      data: {
-        jobId: invoice.jobId,
-        userId: req.user?.id || null,
-        action: 'BACS_PAYMENT_SETTLED',
-        details: `Reconciled £${received.toFixed(2)} BACS payment (${paymentStatus}). Ref: ${resolvedRef}${notes ? ` | Notes: ${notes}` : ''}`,
-      },
+      await tx.auditLog.create({
+        data: {
+          jobId: invoice.jobId,
+          userId: req.user?.id || null,
+          action: 'BACS_PAYMENT_SETTLED',
+          details: `Reconciled £${received.toFixed(2)} BACS payment (${paymentStatus}). Ref: ${resolvedRef}${notes ? ` | Notes: ${notes}` : ''}`,
+        },
+      });
+
+      return invUpdated;
     });
 
     // Dispatch Official VAT Receipt Email for BACS Settlement
@@ -560,7 +565,7 @@ export const settleBacsPayment = async (req, res, next) => {
             title: `Payment Received - Ready to Book (£${amount})`,
             summary: `Payment received, ${clientName}, ${property}, £${amount}. Assign surveyor and book inspection.`,
             link: `/admin/jobs/${invoice.jobId}`,
-          });
+          }, { skipEmail: true });
         }
       }
     } catch (nErr) {
@@ -722,12 +727,8 @@ export const softDeleteQuote = async (req, res, next) => {
       );
     }
 
-    const deleted = await prisma.quote.update({
+    await prisma.quote.delete({
       where: { id: quote.id },
-      data: {
-        deletedAt: new Date(),
-        deletedById: req.user?.id || null,
-      },
     });
 
     if (quote.leadId) {
@@ -750,15 +751,15 @@ export const softDeleteQuote = async (req, res, next) => {
       data: {
         jobId: quote.jobId || null,
         userId: req.user?.id || null,
-        action: 'QUOTE_SOFT_DELETED',
-        details: `Admin ${req.user?.name || 'Admin'} soft-deleted quotation ${quote.reference}.`,
+        action: 'QUOTE_HARD_DELETED',
+        details: `Admin ${req.user?.name || 'Admin'} permanently deleted quotation ${quote.reference}.`,
       },
     });
 
     return ApiResponse.success(
       res,
-      { quoteId: deleted.id, deletedAt: deleted.deletedAt },
-      'Quotation deleted (soft-deleted and recoverable)'
+      { quoteId: quote.id, hardDeleted: true },
+      'Quotation permanently deleted'
     );
   } catch (error) {
     next(error);

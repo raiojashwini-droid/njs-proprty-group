@@ -6,37 +6,123 @@ import { ApiError } from '../utils/ApiError.js';
 import {
   buildEmailHeader,
   buildEmailFooter,
+  getFrontendBaseUrl,
   getResend,
   handleUnconfiguredOrFailedEmail,
 } from './emailService.js';
 import { getActiveEmailProvider, maskSensitiveLinks } from './emailProvider.js';
-import { renderAccreditationBadgesHtml } from '../utils/emailLogo.js';
-import { STORAGE_ROOT, ensureDir, toRelativeStoragePath } from '../utils/fileStorage.js';
+import { getCompanyConfig } from '../config/companyConfig.js';
+import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
+import { STORAGE_ROOT } from '../utils/fileStorage.js';
+import {
+  renderWelcomeHeaderHtml,
+  renderActivationBlockHtml,
+  renderLoginToBookButtonHtml,
+  renderSignatureBlockHtml,
+  renderWelcomeFooterLogosHtml,
+} from '../templates/emails/welcome/_partials.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const ATTACHMENTS_BASE_DIR = path.resolve(__dirname, '../../data/email_attachments');
+export const WELCOME_TEMPLATES_DIR = path.resolve(__dirname, '../templates/emails/welcome');
 export const PROTECTED_ATTACHMENTS_DIR = path.join(STORAGE_ROOT, 'email-attachments');
 
+const loadWelcomeHtmlFile = (filename) => {
+  const filePath = path.join(WELCOME_TEMPLATES_DIR, filename);
+  return fs.existsSync(filePath) ? fs.readFileSync(filePath, 'utf8') : '';
+};
+
 export const ATTACHMENT_CATEGORIES = [
-  { slug: 'level-2', label: 'Level 2 Home Survey', mappedSurveyTypes: 'Level 2 / Homebuyer Survey' },
-  { slug: 'level-3', label: 'Level 3 Building Survey', mappedSurveyTypes: 'Level 3 / Building Survey' },
-  { slug: 'valuation', label: 'Valuation', mappedSurveyTypes: 'RICS Valuation / Red Book Valuation' },
-  { slug: 'damp', label: 'Damp & Defect Survey', mappedSurveyTypes: 'Damp & Timber / Defect Survey' },
-  { slug: 'snagging', label: 'Snagging Report', mappedSurveyTypes: 'Snagging / New Build Inspection' },
-  { slug: 'general', label: 'General (Fallback)', mappedSurveyTypes: 'All other survey types / Expert Witness' },
+  { slug: 'valuation', label: 'RICS Red Book Valuation', mappedSurveyTypes: 'RICS Valuation / Red Book Valuation' },
+  { slug: 'damp', label: 'Damp Survey', mappedSurveyTypes: 'Damp & Timber / Defect Survey' },
+  { slug: 'snagging', label: 'Snagging Inspection', mappedSurveyTypes: 'Snagging / New Build Inspection' },
+  { slug: 'expert-witness', label: 'Expert Witness', mappedSurveyTypes: 'Expert Witness / CPR Part 35 (No auto-attachment)' },
+  { slug: 'level-2', label: 'Level 2 Home Survey', mappedSurveyTypes: 'Level 2 / Homebuyer Survey (Template pending)' },
+  { slug: 'level-3', label: 'Level 3 Building Survey', mappedSurveyTypes: 'Level 3 / Building Survey (Template pending)' },
 ];
 
+export const WELCOME_SERVICE_SPECS = {
+  valuation: {
+    slug: 'valuation',
+    stageKey: 'STAGE_1_WELCOME_VALUATION',
+    name: 'Stage 1 Welcome — RICS Red Book Valuation',
+    subject: 'Your RICS Red Book Valuation | {{propertyAddress}}',
+    subjectAssumed: false,
+    templateFile: 'valuation.html',
+    attachmentSlug: 'valuation',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample valuation report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your instruction and contact our team whenever convenient. Once your valuer is assigned, you can contact them directly too - no need to chase us for updates.</p>",
+  },
+  damp: {
+    slug: 'damp',
+    stageKey: 'STAGE_1_WELCOME_DAMP',
+    name: 'Stage 1 Welcome — Damp Survey (Subject assumed)',
+    subject: 'Your Damp Survey | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'damp.html',
+    attachmentSlug: 'damp',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample damp survey report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient. Once your surveyor is assigned, you can contact them directly too—no need to chase us for updates.</p>",
+  },
+  snagging: {
+    slug: 'snagging',
+    stageKey: 'STAGE_1_WELCOME_SNAGGING',
+    name: 'Stage 1 Welcome — Snagging Inspection',
+    subject: 'Your Snagging Inspection | {{propertyAddress}}',
+    subjectAssumed: false,
+    templateFile: 'snagging.html',
+    attachmentSlug: 'snagging',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample snagging report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient. Once your surveyor is assigned, you can contact them directly too - no need to chase us for updates.</p>",
+  },
+  'expert-witness': {
+    slug: 'expert-witness',
+    stageKey: 'STAGE_1_WELCOME_EXPERT_WITNESS',
+    name: 'Stage 1 Welcome — Expert Witness',
+    subject: 'Expert Witness Enquiry | {{propertyAddress}}',
+    subjectAssumed: false,
+    templateFile: 'expert-witness.html',
+    attachmentSlug: null,
+    requiresAttachment: false,
+    sampleSentence: '',
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can track your instruction, share relevant documents and contact our team. Once an expert is appointed, you'll have a direct way to contact them about the agreed instruction.</p>",
+  },
+};
+
 export const DEFAULT_STAGE_TEMPLATES = {
-  STAGE_1_WELCOME: {
-    stageKey: 'STAGE_1_WELCOME',
-    name: 'Stage 1 — Enquiry Received (Welcome, No Price)',
-    subject: 'Enquiry Received: {{service}} — {{propertyAddress}}',
+  STAGE_1_WELCOME_VALUATION: {
+    stageKey: 'STAGE_1_WELCOME_VALUATION',
+    name: WELCOME_SERVICE_SPECS.valuation.name,
+    subject: WELCOME_SERVICE_SPECS.valuation.subject,
     enabled: true,
-    bodyHtml: `<p>Dear {{customerName}},</p>
-<p>Thank you for contacting NJS Property Group regarding <strong>{{propertyAddress}}</strong> ({{service}}).</p>
-<p><strong>Our RICS Registered Surveying Firm are reviewing your enquiry</strong> and assessing the property details so we can prepare an accurate, tailored fee proposal for you.</p>
-<p>We have enclosed a short overview of the requested survey type and an example report where available so you can see what is covered.</p>
-<p>You do not need to do anything right now — we will send your formal quotation shortly.</p>`,
+    bodyHtml: loadWelcomeHtmlFile('valuation.html'),
+  },
+  STAGE_1_WELCOME_DAMP: {
+    stageKey: 'STAGE_1_WELCOME_DAMP',
+    name: WELCOME_SERVICE_SPECS.damp.name,
+    subject: WELCOME_SERVICE_SPECS.damp.subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('damp.html'),
+  },
+  STAGE_1_WELCOME_SNAGGING: {
+    stageKey: 'STAGE_1_WELCOME_SNAGGING',
+    name: WELCOME_SERVICE_SPECS.snagging.name,
+    subject: WELCOME_SERVICE_SPECS.snagging.subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('snagging.html'),
+  },
+  STAGE_1_WELCOME_EXPERT_WITNESS: {
+    stageKey: 'STAGE_1_WELCOME_EXPERT_WITNESS',
+    name: WELCOME_SERVICE_SPECS['expert-witness'].name,
+    subject: WELCOME_SERVICE_SPECS['expert-witness'].subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('expert-witness.html'),
   },
   STAGE_2_QUOTE_ISSUED: {
     stageKey: 'STAGE_2_QUOTE_ISSUED',
@@ -65,29 +151,76 @@ export const DEFAULT_STAGE_TEMPLATES = {
   },
 };
 
+export function resolveWelcomeServiceSlug(serviceName = '') {
+  const s = String(serviceName || '').toLowerCase().trim();
+  if (!s) return null;
+  if (s === 'valuation' || s.includes('red book') || (s.includes('valuation') && !s.includes('level 2') && !s.includes('level 3'))) {
+    return 'valuation';
+  }
+  if (s === 'damp' || s.includes('damp')) {
+    return 'damp';
+  }
+  if (s === 'snagging' || s.includes('snagging')) {
+    return 'snagging';
+  }
+  if (s === 'expert-witness' || s.includes('expert witness') || s.includes('part 35') || s.includes('cpr')) {
+    return 'expert-witness';
+  }
+  return null;
+}
+
+export async function getWelcomeServiceMapping() {
+  const defaults = {
+    valuation: 'STAGE_1_WELCOME_VALUATION',
+    damp: 'STAGE_1_WELCOME_DAMP',
+    snagging: 'STAGE_1_WELCOME_SNAGGING',
+    'expert-witness': 'STAGE_1_WELCOME_EXPERT_WITNESS',
+    'level-2': null,
+    'level-3': null,
+  };
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: 'welcome_service_mapping' } });
+    if (row?.value) {
+      const parsed = JSON.parse(row.value);
+      if (parsed && typeof parsed === 'object') {
+        return { ...defaults, ...parsed };
+      }
+    }
+  } catch {
+    // use defaults
+  }
+  return defaults;
+}
+
+/**
+ * Maps a service name or slug strictly to its explicit attachment slug.
+ * Never falls back to 'general' or 'level-2'.
+ */
 export function mapServiceToAttachmentSlug(serviceName = '') {
-  const s = String(serviceName).toLowerCase().trim();
-  if (ATTACHMENT_CATEGORIES.some((c) => c.slug === s)) return s;
-  if (s.includes('level 3') || s.includes('building survey')) return 'level-3';
-  if (s.includes('level 2') || s.includes('homebuyer')) return 'level-2';
-  if (s.includes('valuation') || s.includes('red book')) return 'valuation';
-  if (s.includes('damp') || s.includes('defect')) return 'damp';
-  if (s.includes('snagging')) return 'snagging';
-  return 'general';
+  const s = String(serviceName || '').toLowerCase().trim();
+  if (!s) return null;
+  if (s === 'valuation' || s.includes('red book') || (s.includes('valuation') && !s.includes('level 2') && !s.includes('level 3'))) {
+    return 'valuation';
+  }
+  if (s === 'damp' || s.includes('damp')) return 'damp';
+  if (s === 'snagging' || s.includes('snagging')) return 'snagging';
+  if (s === 'level-2' || s.includes('level 2') || s.includes('homebuyer')) return 'level-2';
+  if (s === 'level-3' || s.includes('level 3') || s.includes('building survey')) return 'level-3';
+  return null;
 }
 
 export function stripAttachmentMentionWhenEmpty(bodyHtml = '', attachmentsCount = 0) {
   if (attachmentsCount > 0) return bodyHtml;
   return String(bodyHtml || '').replace(
-    /<p[^>]*>[^<]*(?:enclosed|attached)[^<]*(?:example report|overview)[^<]*<\/p>/gi,
+    /<p[^>]*>[^<]*(?:enclosed|attached)[^<]*(?:sample[^<]*report|example report|overview)[^<]*<\/p>/gi,
     ''
   );
 }
 
 export async function loadServiceAttachmentsAsync(serviceNameOrSlug) {
   const slug = mapServiceToAttachmentSlug(serviceNameOrSlug);
+  if (!slug || slug === 'expert-witness') return [];
   const loaded = [];
-  const seenNames = new Set();
 
   try {
     const dbRows = await prisma.stageEmailAttachment.findMany({
@@ -101,43 +234,16 @@ export async function loadServiceAttachmentsAsync(serviceNameOrSlug) {
           filename: row.originalName,
           content: fs.readFileSync(absPath),
         });
-        seenNames.add(row.originalName.toLowerCase());
       }
     }
   } catch {
-    // Fallback to filesystem if DB unavailable
-  }
-
-  const legacyDir = path.join(ATTACHMENTS_BASE_DIR, slug);
-  if (fs.existsSync(legacyDir)) {
-    const files = fs.readdirSync(legacyDir).filter((f) => f.toLowerCase().endsWith('.pdf'));
-    for (const filename of files) {
-      if (!seenNames.has(filename.toLowerCase())) {
-        loaded.push({
-          filename,
-          content: fs.readFileSync(path.join(legacyDir, filename)),
-        });
-      }
-    }
+    // DB unavailable
   }
 
   return loaded;
 }
 
-export function loadServiceAttachments(serviceName) {
-  const slug = mapServiceToAttachmentSlug(serviceName);
-  const dir = path.join(ATTACHMENTS_BASE_DIR, slug);
-  if (!fs.existsSync(dir)) {
-    return [];
-  }
-  const files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.pdf'));
-  return files.map((filename) => ({
-    filename,
-    content: fs.readFileSync(path.join(dir, filename)),
-  }));
-}
-
-export function renderTemplateStrict(templateStr, vars = {}, { allowFallback = false, fallbackValue = 'your survey enquiry' } = {}) {
+export function renderTemplateStrict(templateStr, vars = {}, { allowFallback = false, fallbackValue = 'your enquiry' } = {}) {
   let out = String(templateStr || '');
   for (const [k, v] of Object.entries(vars)) {
     if (v !== undefined && v !== null) {
@@ -185,26 +291,45 @@ async function dispatchCustomerStageEmail({
   jobId = null,
   leadId = null,
   attachments = [],
+  replyTo = null,
+  warningMessage = null,
+  useClientWelcomeChrome = false,
 }) {
   const existingLog = await prisma.emailLog.findUnique({ where: { dedupeKey } });
   if (existingLog) {
     return { sent: false, deduplicated: true, emailLogId: existingLog.id };
   }
 
-  const wrappedHtml = `
-    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
-      ${buildEmailHeader('NJS PROPERTY GROUP')}
-      <div style="padding:26px;color:#1e293b;font-size:14px;line-height:1.6;">
-        ${bodyHtml}
+  let wrappedHtml;
+  if (useClientWelcomeChrome) {
+    const [signatureHtml, footerLogosHtml] = await Promise.all([
+      renderSignatureBlockHtml(),
+      Promise.resolve(renderWelcomeFooterLogosHtml()),
+    ]);
+    wrappedHtml = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+        ${renderWelcomeHeaderHtml('NJS Property Group')}
+        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
+          ${bodyHtml}
+          ${signatureHtml}
+          ${footerLogosHtml}
+        </div>
       </div>
-      ${templateKey === 'STAGE_1_WELCOME' ? renderAccreditationBadgesHtml() : ''}
-      ${buildEmailFooter()}
-    </div>
-  `;
+    `;
+  } else {
+    wrappedHtml = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+        ${buildEmailHeader('NJS PROPERTY GROUP')}
+        <div style="padding:26px;color:#1e293b;font-size:14px;line-height:1.6;">
+          ${bodyHtml}
+        </div>
+        ${buildEmailFooter()}
+      </div>
+    `;
+  }
 
   const resend = getResend();
   const from = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
-
   const maskedHtml = maskSensitiveLinks(wrappedHtml);
   const provider = getActiveEmailProvider();
 
@@ -228,10 +353,19 @@ async function dispatchCustomerStageEmail({
         provider,
         subject,
         htmlBody: maskedHtml,
-        errorMessage: 'RESEND_API_KEY missing or invalid',
+        errorMessage: warningMessage
+          ? `${warningMessage} | RESEND_API_KEY missing or invalid`
+          : 'RESEND_API_KEY missing or invalid',
       },
     });
-    return { sent: false, loggedFallback: true, attachmentsCount: attachments.length };
+    return {
+      sent: false,
+      loggedFallback: true,
+      attachmentsCount: attachments.length,
+      subject,
+      html: wrappedHtml,
+      warning: warningMessage,
+    };
   }
 
   try {
@@ -240,6 +374,7 @@ async function dispatchCustomerStageEmail({
       to: [to],
       subject,
       html: wrappedHtml,
+      ...(replyTo ? { replyTo } : {}),
       ...(attachments.length > 0 ? { attachments } : {}),
     });
     await prisma.emailLog.create({
@@ -255,9 +390,17 @@ async function dispatchCustomerStageEmail({
         providerId: resp?.data?.id || null,
         subject,
         htmlBody: maskedHtml,
+        errorMessage: warningMessage || null,
       },
     });
-    return { sent: true, providerId: resp?.data?.id || null, attachmentsCount: attachments.length };
+    return {
+      sent: true,
+      providerId: resp?.data?.id || null,
+      attachmentsCount: attachments.length,
+      subject,
+      html: wrappedHtml,
+      warning: warningMessage,
+    };
   } catch (err) {
     await handleUnconfiguredOrFailedEmail({
       to,
@@ -278,58 +421,197 @@ async function dispatchCustomerStageEmail({
         provider,
         subject,
         htmlBody: maskedHtml,
-        errorMessage: err.message,
+        errorMessage: warningMessage ? `${warningMessage} | ${err.message}` : err.message,
       },
     });
-    return { sent: false, error: err.message, attachmentsCount: attachments.length };
+    return {
+      sent: false,
+      error: err.message,
+      attachmentsCount: attachments.length,
+      subject,
+      html: wrappedHtml,
+      warning: warningMessage,
+    };
   }
 }
 
-/**
- * Stage 1: Welcome / Enquiry Received (Customer ONLY, NO price, NO portal link, with per-service attachments)
- */
-export async function sendStage1WelcomeEmail({ lead, force = false }) {
-  if (!lead || !lead.clientEmail) return { skipped: true, reason: 'No recipient email' };
-  if (lead.isHistorical && !force) return { skipped: true, reason: 'Historical import suppressed' };
+export async function renderWelcomeEmailForService({
+  serviceSlug,
+  lead,
+  user = null,
+  templateOverride = null,
+  attachments = null,
+}) {
+  const spec = WELCOME_SERVICE_SPECS[serviceSlug];
+  if (!spec) {
+    throw ApiError.badRequest(`No welcome email template approved for service: ${serviceSlug}`);
+  }
 
-  const tpl = await getStageTemplate('STAGE_1_WELCOME');
-  if (!tpl.enabled && !force) return { skipped: true, reason: 'Template disabled' };
+  const tpl = templateOverride || (await getStageTemplate(spec.stageKey));
+  const company = await getCompanyConfig();
+  const frontendBase = getFrontendBaseUrl();
 
-  const isLsd = lead.source === 'Local Surveyors Direct';
-  const hasAddress = Boolean(String(lead.propertyAddress || '').trim());
-  const isLsdMissingAddress = isLsd && (Boolean(lead.needsPropertyDetails) || !hasAddress);
+  const fullName = String(lead?.clientName || user?.name || 'Client').trim();
+  const customerFirstName = fullName.split(/\s+/)[0] || 'Client';
+
+  const hasAddress = Boolean(String(lead?.propertyAddress || '').trim());
+  const rawPostcode = String(lead?.postcode || '').trim();
+  const validPostcode = rawPostcode && rawPostcode.toUpperCase() !== 'N/A' ? rawPostcode : '';
+  const propertyAddress = hasAddress
+    ? [lead.propertyAddress.trim(), validPostcode].filter(Boolean).join(', ')
+    : validPostcode || 'your enquiry';
+
+  const isActive = user?.status === 'ACTIVE';
+  let activationUrl = '';
+  if (!isActive && user?.id && user?.email) {
+    const token = generateActivationToken(user);
+    activationUrl = `${frontendBase}/activate?token=${encodeURIComponent(token)}`;
+  }
+
+  const loginUrl = `${frontendBase}/login?redirect=${encodeURIComponent('/customer/quotations')}`;
+  const loadedAttachments =
+    attachments !== null
+      ? attachments
+      : spec.attachmentSlug
+      ? await loadServiceAttachmentsAsync(spec.attachmentSlug)
+      : [];
+
+  const missingAttachment = Boolean(spec.requiresAttachment && loadedAttachments.length === 0);
+  const sampleReportSentence =
+    spec.requiresAttachment && loadedAttachments.length > 0 ? spec.sampleSentence : '';
+
+  const activationBlock = renderActivationBlockHtml({
+    isActive,
+    activationUrl,
+    portalDescriptionHtml: spec.portalDescriptionHtml,
+  });
+  const loginToBookButton = renderLoginToBookButtonHtml(loginUrl);
 
   const vars = {
-    customerName: lead.clientName || 'Client',
-    propertyAddress: hasAddress
-      ? [lead.propertyAddress, lead.postcode].filter(Boolean).join(', ')
-      : isLsd
-        ? 'your survey enquiry'
-        : [lead.postcode].filter(Boolean).join(', '),
-    service: lead.serviceType || (isLsd ? 'your survey enquiry' : 'RICS Property Survey'),
+    customerFirstName,
+    customerName: fullName,
+    propertyAddress,
+    phoneMain: company.phoneMain || '0333 305 2777',
+    activationBlock,
+    sampleReportSentence,
+    loginToBookButton,
   };
 
-  const subject = renderTemplateStrict(tpl.subject, vars, { allowFallback: isLsd });
-  const rawBodyHtml = renderTemplateStrict(tpl.bodyHtml, vars, { allowFallback: isLsd });
-  const attachments = await loadServiceAttachmentsAsync(lead.serviceType);
-  let bodyHtml = stripAttachmentMentionWhenEmpty(rawBodyHtml, attachments.length);
-  if (isLsdMissingAddress) {
-    bodyHtml += `<p>To help us prepare an accurate quotation, please reply to <strong>info@njspropertygroup.com</strong> with the <strong>full property address</strong> and the <strong>survey type</strong> you require.</p>`;
+  const subject = renderTemplateStrict(tpl.subject, vars);
+  let bodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
+  bodyHtml = stripAttachmentMentionWhenEmpty(bodyHtml, loadedAttachments.length);
+
+  const [signatureHtml, footerLogosHtml] = await Promise.all([
+    renderSignatureBlockHtml(),
+    Promise.resolve(renderWelcomeFooterLogosHtml()),
+  ]);
+  const fullHtml = `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+        ${renderWelcomeHeaderHtml('NJS Property Group')}
+        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
+          ${bodyHtml}
+          ${signatureHtml}
+          ${footerLogosHtml}
+        </div>
+      </div>
+    `;
+
+  return {
+    spec,
+    tpl,
+    subject,
+    bodyHtml,
+    fullHtml,
+    attachments: loadedAttachments,
+    missingAttachment,
+    isActive,
+    activationUrl,
+    loginUrl,
+  };
+}
+
+/**
+ * Stage 1: Service-specific Welcome Email (with Activation + Login to Book buttons & per-service sample report)
+ */
+export async function sendStage1WelcomeEmail({ lead, force = false, manualServiceSlug = null }) {
+  if (!lead || !lead.clientEmail) return { skipped: true, reason: 'No recipient email' };
+  if (lead.isHistorical && !force) return { skipped: true, reason: 'Historical import suppressed' };
+  if (lead.isTestLead && !force) return { skipped: true, reason: 'LSD test lead suppressed' };
+
+  const serviceSlug = manualServiceSlug || resolveWelcomeServiceSlug(lead.serviceType);
+  if (!serviceSlug || !WELCOME_SERVICE_SPECS[serviceSlug]) {
+    const serviceLabel = lead.serviceType || 'Unknown service';
+    await prisma.notification
+      .create({
+        data: {
+          role: 'ADMIN',
+          title: `Welcome email template missing for ${serviceLabel}`,
+          desc: `No welcome template is approved for "${serviceLabel}" (Lead ${lead.reference || lead.id}). Send a manual welcome email if required.`,
+          type: 'enquiry',
+          link: '/admin/leads',
+        },
+      })
+      .catch(() => {});
+    return { skipped: true, reason: 'NO_APPROVED_TEMPLATE', service: serviceLabel };
   }
+
+  const spec = WELCOME_SERVICE_SPECS[serviceSlug];
+  const tpl = await getStageTemplate(spec.stageKey);
+  if (!tpl.enabled && !force) return { skipped: true, reason: 'Template disabled' };
+
+  const user = await ensureCustomerUser({
+    email: lead.clientEmail,
+    name: lead.clientName,
+    phone: lead.clientPhone,
+  }).catch(() => null);
+
+  const rendered = await renderWelcomeEmailForService({
+    serviceSlug,
+    lead,
+    user,
+    templateOverride: tpl,
+  });
+
+  let warningMessage = null;
+  if (rendered.missingAttachment) {
+    warningMessage = `Sample report PDF missing for service "${serviceSlug}" — sent without attachment sentence.`;
+    await prisma.notification
+      .create({
+        data: {
+          role: 'ADMIN',
+          title: `Missing sample report attachment (${serviceSlug})`,
+          desc: `Welcome email for ${lead.reference || lead.clientEmail} was sent without a sample report because no PDF is uploaded for "${serviceSlug}".`,
+          type: 'enquiry',
+          link: '/admin/settings',
+        },
+      })
+      .catch(() => {});
+  }
+
   const dedupeKey = force
     ? `STAGE_1_WELCOME:lead:${lead.id}:resend:${Date.now()}`
     : `STAGE_1_WELCOME:lead:${lead.id}`;
 
-  return dispatchCustomerStageEmail({
+  const dispatchResult = await dispatchCustomerStageEmail({
     to: lead.clientEmail,
-    subject,
-    bodyHtml,
-    templateKey: 'STAGE_1_WELCOME',
+    subject: rendered.subject,
+    bodyHtml: rendered.bodyHtml,
+    templateKey: spec.stageKey,
     dedupeKey,
     leadId: lead.id,
-    attachments,
-    ...(isLsdMissingAddress ? { replyTo: 'info@njspropertygroup.com' } : {}),
+    attachments: rendered.attachments,
+    warningMessage,
+    useClientWelcomeChrome: true,
+    ...(lead.source === 'Local Surveyors Direct' && !lead.propertyAddress
+      ? { replyTo: 'info@njspropertygroup.com' }
+      : {}),
   });
+
+  return {
+    ...dispatchResult,
+    missingAttachment: rendered.missingAttachment,
+    serviceSlug,
+  };
 }
 
 /**

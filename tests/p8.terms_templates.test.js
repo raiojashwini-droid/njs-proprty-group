@@ -191,6 +191,11 @@ describe('P8 Real Client Terms Templates & Signed PDF Generation', () => {
         valuerId: valuer.id,
       });
 
+    await prisma.termsTemplateVersion.updateMany({
+      where: { templateId: 'level_2_with_valuation' },
+      data: { status: 'APPROVED' },
+    });
+
     // Admin issues terms -> stored in DB with templateId, templateVersion, rendered content
     const issueRes = await request(app)
       .post('/api/v1/terms-and-documents')

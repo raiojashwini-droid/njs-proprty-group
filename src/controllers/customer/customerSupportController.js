@@ -59,7 +59,7 @@ export const createSupportTicket = async (req, res, next) => {
           title: `Support Ticket: #${ticketNo}`,
           desc: `New ${priority} priority ticket from ${clientName} (${req.user?.email || 'N/A'}): "${subject}".`,
           type: 'support',
-          link: '/admin/support',
+          link: '/admin/messages',
         },
       });
     } catch (notifErr) {

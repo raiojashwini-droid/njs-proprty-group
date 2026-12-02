@@ -69,7 +69,7 @@ export const ensureCustomerUser = async ({ email, name, phone }) => {
 };
 
 /**
- * Generates a signed, expiring JWT token strictly for portal activation (valid for 48 hours).
+ * Generates a signed, expiring JWT token strictly for portal activation (valid for 7 days).
  */
 export const generateActivationToken = (user) => {
   if (!user || !user.id || !user.email) {
@@ -84,6 +84,6 @@ export const generateActivationToken = (user) => {
       purpose: 'portal_activation',
     },
     env.JWT_SECRET,
-    { expiresIn: '48h' }
+    { expiresIn: '7d' }
   );
 };

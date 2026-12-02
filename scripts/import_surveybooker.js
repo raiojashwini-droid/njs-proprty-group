@@ -503,7 +503,7 @@ export async function rollbackImportBatch(batchId) {
       propertiesDeleted: propsDel.count,
       companiesDeleted: compsDel.count,
     };
-  });
+  }, { timeout: 60000, maxWait: 10000 });
 
   return result;
 }

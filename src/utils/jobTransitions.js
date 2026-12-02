@@ -6,6 +6,7 @@ import {
   isValidTransition,
   normalizeJobStage,
 } from './jobStages.js';
+import { clearHistoryCache } from '../services/dashboardHistoryService.js';
 
 /**
  * Explicit, idempotent job stage transition helper.
@@ -19,8 +20,9 @@ export async function transitionJobStage({
   reason = null,
   extraData = {},
   allowSkipIfLower = false,
+  tx = prisma,
 }) {
-  const job = await prisma.job.findUnique({
+  const job = await tx.job.findUnique({
     where: { id: Number(jobId) },
     select: { id: true, stage: true, reference: true },
   });
@@ -35,10 +37,12 @@ export async function transitionJobStage({
   // Idempotent: already at target stage
   if (current === target) {
     if (Object.keys(extraData).length > 0) {
-      return prisma.job.update({
+      const res = await tx.job.update({
         where: { id: job.id },
         data: extraData,
       });
+      clearHistoryCache();
+      return res;
     }
     return job;
   }
@@ -57,7 +61,7 @@ export async function transitionJobStage({
     );
   }
 
-  const updated = await prisma.job.update({
+  const updated = await tx.job.update({
     where: { id: job.id },
     data: {
       stage: target,
@@ -65,7 +69,7 @@ export async function transitionJobStage({
     },
   });
 
-  await prisma.auditLog.create({
+  await tx.auditLog.create({
     data: {
       jobId: job.id,
       userId: userId || null,
@@ -75,6 +79,8 @@ export async function transitionJobStage({
         `Job ${job.reference || job.id} stage transitioned from ${current} to ${target}.`,
     },
   });
+
+  clearHistoryCache();
 
   return updated;
 }

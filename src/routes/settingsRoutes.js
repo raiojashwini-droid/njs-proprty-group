@@ -10,7 +10,10 @@ import {
 import {
   listStageTemplates,
   updateStageTemplate,
+  previewStageTemplate,
   testSendStageTemplate,
+  updateWelcomeServiceMapping,
+  sendManualWelcomeEmail,
   listStageAttachments,
   uploadStageAttachment,
   replaceStageAttachment,
@@ -27,6 +30,12 @@ import {
   deletePricingRule,
 } from '../controllers/rateCardController.js';
 import { verifyJWT, authorizeRoles, authorizeOwner } from '../middlewares/authMiddleware.js';
+import {
+  listImportBatches,
+  getImportBatchReport,
+  toggleSampleVerified,
+  acceptImportBatch,
+} from '../controllers/importReportController.js';
 
 const router = Router();
 
@@ -46,13 +55,22 @@ router.get('/email-templates', listEmailTemplates);
 router.post('/email-templates/test-send', testSendEmailTemplate);
 router.get('/stage-templates', listStageTemplates);
 router.patch('/stage-templates/:stageKey', authorizeOwner, updateStageTemplate);
+router.post('/stage-templates/:stageKey/preview', previewStageTemplate);
 router.post('/stage-templates/:stageKey/test-send', testSendStageTemplate);
+router.put('/stage-templates/mapping', authorizeOwner, updateWelcomeServiceMapping);
+router.post('/stage-templates/manual-welcome', sendManualWelcomeEmail);
 router.get('/stage-attachments', listStageAttachments);
 router.post('/stage-attachments/:serviceSlug', authorizeOwner, uploadPdf.single('file'), uploadStageAttachment);
 router.put('/stage-attachments/file/:id', authorizeOwner, uploadPdf.single('file'), replaceStageAttachment);
 router.delete('/stage-attachments/file/:id', authorizeOwner, deleteStageAttachment);
 router.get('/stage-attachments/file/:id/download', downloadStageAttachment);
 router.post('/purge-test-data', authorizeOwner, purgeTestData);
+
+// SurveyBooker Import Verification & Sign-Off (P88)
+router.get('/import-batches', listImportBatches);
+router.get('/import-batches/:id/report', getImportBatchReport);
+router.patch('/import-batches/:id/sample-verify', toggleSampleVerified);
+router.post('/import-batches/:id/accept', authorizeOwner, acceptImportBatch);
 
 // Rate Cards & Pricing Rules CRUD
 router.get('/rate-cards', listRateCards);

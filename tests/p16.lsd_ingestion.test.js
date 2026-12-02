@@ -110,7 +110,9 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
     createdEmails.push(email);
     const extRef = `LSD-WH-${suffix}`;
 
-    const beforeNotifs = await prisma.notification.count({ where: { role: 'ADMIN' } });
+    const beforeNotifs = await prisma.notification.count({
+      where: { role: 'ADMIN', title: { contains: 'Oliver Webhook' } },
+    });
 
     const first = await request(app)
       .post('/api/v1/crm-and-leads/lsd')
@@ -134,7 +136,9 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
     expect(createdLead?.source).toBe('Local Surveyors Direct');
     expect(createdLead?.externalRef).toBe(extRef);
 
-    const afterFirstNotifs = await prisma.notification.count({ where: { role: 'ADMIN' } });
+    const afterFirstNotifs = await prisma.notification.count({
+      where: { role: 'ADMIN', title: { contains: 'Oliver Webhook' } },
+    });
     expect(afterFirstNotifs).toBe(beforeNotifs + 1);
 
     // Second call with same id -> duplicate flagged, no extra notification
@@ -151,7 +155,9 @@ describe('P16 LSD Ingestion (Webhook, Email/CSV Import, Normalizer & Deduplicati
     expect(second.status).toBe(200);
     expect(second.body.data.duplicate).toBe(true);
 
-    const afterSecondNotifs = await prisma.notification.count({ where: { role: 'ADMIN' } });
+    const afterSecondNotifs = await prisma.notification.count({
+      where: { role: 'ADMIN', title: { contains: 'Oliver Webhook' } },
+    });
     expect(afterSecondNotifs).toBe(afterFirstNotifs);
   });
 

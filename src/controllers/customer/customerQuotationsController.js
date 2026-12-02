@@ -374,13 +374,19 @@ export const acceptCustomerQuotation = async (req, res, next) => {
 
     const activeJobId = transactionResult.jobId;
 
-    // 5. Dispatch Quotation Acceptance Email to Customer & CC Admin
+    // 5. Dispatch Quotation Acceptance Email ONLY when combine_accept_and_sign_email is disabled
     const quoteRef = quote.reference;
     const totalAmountStr = totalFee.toFixed(2);
+    const combineSetting = await prisma.systemSetting
+      .findUnique({ where: { key: 'combine_accept_and_sign_email' } })
+      .catch(() => null);
+    const combineAcceptAndSign = combineSetting
+      ? !['false', '0', 'off', 'no'].includes(String(combineSetting.value).trim().toLowerCase())
+      : true;
 
     let emailSent = false;
     let emailError = null;
-    if (recipientEmail && recipientEmail.includes('@')) {
+    if (!combineAcceptAndSign && recipientEmail && recipientEmail.includes('@')) {
       try {
         const emailRes = await sendQuoteAcceptedEmail({
           to: recipientEmail,
@@ -420,7 +426,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       amount: `£${totalAmountStr}`,
       summary: `Client accepted quotation ${quoteRef} for ${propertyAddress}. Next: send Terms of Engagement.`,
       link: '/admin/quotes',
-    }).catch((err) => {
+    }, { skipEmail: true }).catch((err) => {
       console.error('[Admin Quote Accepted Notification error]:', err.message);
     });
 

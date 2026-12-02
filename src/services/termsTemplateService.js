@@ -306,9 +306,21 @@ export const renderTermsFromTemplate = async ({
     totalAmount !== null && totalAmount !== undefined
       ? `£${Number(totalAmount).toFixed(2)}`
       : 'As per issued quotation';
+  const agentSummary = [job?.estateAgentName, job?.estateAgentPhone, job?.estateAgentEmail].filter(Boolean).join(', ');
+  const keyholderSummary = [job?.keyholderName, job?.keyholderPhone, job?.keyholderEmail].filter(Boolean).join(', ');
+  const vendorSummary = [job?.vendorName, job?.vendorPhone].filter(Boolean).join(', ');
   const accessDetails =
-    [job?.keyholderName, job?.accessArrangement, job?.clientAccessNote].filter(Boolean).join(' — ') ||
-    'To be confirmed with agent/vendor';
+    [
+      agentSummary ? `Agent: ${agentSummary}` : null,
+      keyholderSummary ? `Keyholder: ${keyholderSummary}` : null,
+      vendorSummary ? `Vendor: ${vendorSummary}` : null,
+      job?.accessArrangement,
+      job?.accessInstructions,
+      job?.keyCollectionDetails,
+      job?.clientAccessNote,
+    ]
+      .filter(Boolean)
+      .join(' — ') || 'To be confirmed with agent/vendor';
   const purchasePrice = job?.purchasePrice
     ? Number(job.purchasePrice).toLocaleString('en-GB')
     : 'Not disclosed';

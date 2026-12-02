@@ -10,8 +10,14 @@ import { validatePasswordPolicy } from '../utils/passwordPolicy.js';
 import { generateActivationToken } from '../services/customerUserService.js';
 import { sendPortalActivationEmail, sendPasswordResetEmail } from '../services/emailService.js';
 import { clearLoginLockoutForEmail } from '../middlewares/rateLimiter.js';
-import { touchAdminSessionActivity } from '../middlewares/authMiddleware.js';
-import { sendViaProvider } from '../services/emailProvider.js';
+import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
+import {
+  encryptSecret,
+  decryptSecret,
+  generateBase32Secret,
+  verifyTotpCode,
+  buildOtpAuthUri,
+} from '../utils/totp.js';
 
 const getClientIp = (req) => {
   const fwd = req.headers['x-forwarded-for'];
@@ -36,17 +42,55 @@ const recordAuthAudit = async ({ userId = null, action, details = null, ipAddres
   }
 };
 
-const signAccessToken = (user) =>
+const isDev2faBypass = () =>
+  String(process.env.NODE_ENV || '').toLowerCase().trim() === 'development' &&
+  String(process.env.ADMIN_2FA_ENFORCED || '').toLowerCase().trim() === 'false';
+
+const signAccessToken = (user, { twoFactorVerified = false } = {}) =>
   jwt.sign(
     {
       id: user.id,
       email: user.email,
       role: user.role,
       tokenVersion: user.tokenVersion ?? 0,
+      twoFactorVerified: Boolean(twoFactorVerified),
     },
     env.JWT_SECRET,
     { expiresIn: env.JWT_EXPIRES_IN }
   );
+
+const verifyAdminSecondFactor = async (user, { totpCode, backupCode, ipAddress }) => {
+  if (backupCode) {
+    const hash = crypto.createHash('sha256').update(String(backupCode).trim().toUpperCase()).digest('hex');
+    let stored = [];
+    try {
+      stored = JSON.parse(user.twoFactorBackupCodes || '[]');
+    } catch {
+      stored = [];
+    }
+    const idx = stored.indexOf(hash);
+    if (idx !== -1) {
+      stored.splice(idx, 1);
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { twoFactorBackupCodes: JSON.stringify(stored) },
+      });
+      await recordAuthAudit({ userId: user.id, action: 'ADMIN_BACKUP_CODE_USED', details: 'Single-use backup code consumed', ipAddress });
+      return true;
+    }
+    return false;
+  }
+  if (totpCode) {
+    let secretPlain = '';
+    try {
+      secretPlain = decryptSecret(user.twoFactorSecret);
+    } catch {
+      throw ApiError.internal('Two-factor configuration error.');
+    }
+    return verifyTotpCode(secretPlain, totpCode);
+  }
+  return false;
+};
 
 // Per-email cooldown for resending portal activation emails (10 minutes)
 const ACTIVATION_RESEND_COOLDOWN_MS = 10 * 60 * 1000;
@@ -218,14 +262,56 @@ export const login = async (req, res, next) => {
       throw ApiError.forbidden('Your account has been deactivated or blocked by management. Please contact support.');
     }
 
-    const token = signAccessToken(user);
+    // Enforce Staff (Admin & Surveyor) 2FA according to effective admin_2fa_policy (OFF | OPTIONAL | REQUIRED)
+    let twoFactorVerified = false;
+    const isStaff2faRole = user.role === 'ADMIN' || user.role === 'SURVEYOR';
+    const { policy: admin2faPolicy, isProduction } =
+      isStaff2faRole
+        ? await getEffectiveAdmin2faPolicy()
+        : { policy: 'OFF', isProduction: false };
 
-    // Track admin session activity, last login IP, and send optional new sign-in alert email
+    if (isStaff2faRole && user.twoFactorEnabled && admin2faPolicy !== 'OFF') {
+      const totpCode = req.body?.totpCode;
+      const backupCode = req.body?.backupCode;
+      if (!totpCode && !backupCode) {
+        const pendingToken = signAccessToken(user, { twoFactorVerified: false });
+        return res.status(403).json({
+          success: false,
+          statusCode: 403,
+          code: 'TWO_FACTOR_VERIFICATION_REQUIRED',
+          requiresTwoFactor: true,
+          pendingToken,
+          user: {
+            id: user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            adminLevel: user.adminLevel || 'OWNER',
+            require2faSetup: false,
+            twoFactorEnabled: true,
+            twoFactorVerified: false,
+            admin2faPolicy,
+            isProduction,
+          },
+          message: 'Two-factor authentication code is required.',
+          errors: [],
+        });
+      }
+
+      const verified2fa = await verifyAdminSecondFactor(user, { totpCode, backupCode, ipAddress });
+      if (!verified2fa) {
+        await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA/backup code', ipAddress });
+        throw ApiError.unauthorized('Invalid two-factor authentication code.');
+      }
+      twoFactorVerified = true;
+    }
+
+    const token = signAccessToken(user, { twoFactorVerified });
+
+    // P42: Track last login IP and alert admin on new IP
     if (user.role === 'ADMIN') {
-      touchAdminSessionActivity(user.id, user.tokenVersion ?? 0);
       const ua = String(req.headers['user-agent'] || '').slice(0, 250);
-      const isNewIp = Boolean(user.lastLoginIp && ipAddress && user.lastLoginIp !== ipAddress);
-      if (isNewIp) {
+      if (user.lastLoginIp && ipAddress && user.lastLoginIp !== ipAddress) {
         await recordAuthAudit({
           userId: user.id,
           action: 'ADMIN_NEW_IP_LOGIN',
@@ -237,20 +323,6 @@ export const login = async (req, res, next) => {
         where: { id: user.id },
         data: { lastLoginIp: String(ipAddress || '').slice(0, 64), lastLoginUserAgent: ua },
       }).catch(() => {});
-
-      // Non-blocking new sign-in email alert (defaults to ON unless admin_new_signin_alert === 'false')
-      prisma.systemSetting
-        .findUnique({ where: { key: 'admin_new_signin_alert' }, select: { value: true } })
-        .then((setting) => {
-          if (String(setting?.value || '').toLowerCase() === 'false') return;
-          const signedInAt = new Date().toLocaleString('en-GB', { timeZone: 'Europe/London' });
-          return sendViaProvider({
-            to: user.email,
-            subject: 'New Admin Sign-In Notice — NJS Property Group',
-            html: `<p>Hello ${user.name || 'Admin'},</p><p>Your NJS Property Group admin account signed in at <strong>${signedInAt}</strong> (Europe/London) from IP <strong>${ipAddress || 'Unknown'}</strong>.</p><p>If this was not you, please change your password immediately and sign out other sessions.</p>`,
-          });
-        })
-        .catch(() => {});
     }
 
     const safeUser = {
@@ -259,9 +331,15 @@ export const login = async (req, res, next) => {
       email: user.email,
       role: user.role,
       adminLevel: user.adminLevel || 'OWNER',
+      require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
+      mustChangePassword: Boolean(user.mustChangePassword),
       phone: user.phone,
       avatar: user.avatar,
       status: user.status,
+      twoFactorEnabled: Boolean(user.twoFactorEnabled),
+      twoFactorVerified: Boolean(twoFactorVerified),
+      admin2faPolicy,
+      isProduction,
       surveyorProfile: user.surveyorProfile || null,
     };
 
@@ -285,6 +363,8 @@ export const getMe = async (req, res, next) => {
         email: true,
         role: true,
         adminLevel: true,
+        require2faSetup: true,
+        twoFactorEnabled: true,
         phone: true,
         avatar: true,
         status: true,
@@ -298,9 +378,23 @@ export const getMe = async (req, res, next) => {
       throw ApiError.notFound('User not found');
     }
 
+    const { policy: admin2faPolicy, isProduction } =
+      user.role === 'ADMIN' || user.role === 'SURVEYOR'
+        ? await getEffectiveAdmin2faPolicy()
+        : { policy: 'OFF', isProduction: false };
+
     return ApiResponse.success(
       res,
-      { user },
+      {
+        user: {
+          ...user,
+          require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
+          twoFactorEnabled: Boolean(user.twoFactorEnabled),
+          twoFactorVerified: Boolean(req.twoFactorVerified),
+          admin2faPolicy,
+          isProduction,
+        },
+      },
       'User retrieved successfully'
     );
   } catch (error) {
@@ -373,18 +467,27 @@ export const changePassword = async (req, res, next) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-    await prisma.user.update({
+    const updatedUser = await prisma.user.update({
       where: { id: userId },
       data: {
         password: hashedPassword,
         mustChangePassword: false,
         tokenVersion: { increment: 1 },
       },
+      include: { surveyorProfile: true },
+    });
+
+    const newToken = signAccessToken(updatedUser, {
+      twoFactorVerified: Boolean(req.twoFactorVerified),
     });
 
     await recordAuthAudit({ userId, action: 'PASSWORD_CHANGED', details: 'Password updated and old sessions invalidated', ipAddress });
 
-    return ApiResponse.success(res, null, 'Password updated successfully');
+    return ApiResponse.success(
+      res,
+      { token: newToken, mustChangePassword: false },
+      'Password updated successfully'
+    );
   } catch (error) {
     next(error);
   }
@@ -592,6 +695,183 @@ export const resetPassword = async (req, res, next) => {
     });
 
     return ApiResponse.success(res, null, 'Your password has been reset successfully. You can now sign in.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const setupAdmin2fa = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Admin two-factor authentication is currently disabled.');
+    }
+    const secret = generateBase32Secret();
+    const encrypted = encryptSecret(secret);
+
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: {
+        twoFactorSecret: encrypted,
+        twoFactorEnabled: false,
+      },
+    });
+
+    const otpauthUrl = buildOtpAuthUri({ email: req.user.email, secret });
+    return ApiResponse.success(res, { secret, otpauthUrl }, 'Two-factor setup initialized. Verify a code to enable.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyAdmin2fa = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Admin two-factor authentication is currently disabled.');
+    }
+    const { code } = req.body;
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user?.twoFactorSecret) {
+      throw ApiError.badRequest('Two-factor authentication has not been initialized.');
+    }
+    const secret = decryptSecret(user.twoFactorSecret);
+    if (!verifyTotpCode(secret, code)) {
+      throw ApiError.badRequest('Invalid verification code.');
+    }
+
+    // Generate 10 single-use backup codes (stored hashed with SHA-256)
+    const plaintextCodes = Array.from({ length: 10 }, () =>
+      `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+    );
+    const hashedCodes = plaintextCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex')
+    );
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data: {
+        twoFactorEnabled: true,
+        require2faSetup: false,
+        twoFactorBackupCodes: JSON.stringify(hashedCodes),
+      },
+    });
+    const verifiedToken = signAccessToken(updatedUser, { twoFactorVerified: true });
+    return ApiResponse.success(
+      res,
+      { twoFactorEnabled: true, twoFactorVerified: true, token: verifiedToken, backupCodes: plaintextCodes },
+      'Two-factor authentication enabled. Save your 10 backup codes securely.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getAdmin2faStatus = async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: {
+        twoFactorEnabled: true,
+        require2faSetup: true,
+        twoFactorBackupCodes: true,
+      },
+    });
+    let backupCodesRemaining = 0;
+    try {
+      const parsed = JSON.parse(user?.twoFactorBackupCodes || '[]');
+      if (Array.isArray(parsed)) backupCodesRemaining = parsed.length;
+    } catch {
+      backupCodesRemaining = 0;
+    }
+    const { policy: admin2faPolicy, source: policySource, isProduction } = await getEffectiveAdmin2faPolicy();
+    return ApiResponse.success(res, {
+      twoFactorEnabled: Boolean(user?.twoFactorEnabled),
+      require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user?.require2faSetup && !user?.twoFactorEnabled),
+      twoFactorVerified: Boolean(req.twoFactorVerified),
+      enforced: admin2faPolicy === 'REQUIRED',
+      admin2faPolicy,
+      policySource,
+      isProduction,
+      backupCodesRemaining,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyAdmin2faSession = async (req, res, next) => {
+  try {
+    const ipAddress = getClientIp(req);
+    const { code, totpCode, backupCode } = req.body || {};
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      include: { surveyorProfile: true },
+    });
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'SURVEYOR')) {
+      throw ApiError.forbidden('Staff access required.');
+    }
+    if (!user.twoFactorEnabled) {
+      throw ApiError.badRequest('Two-factor authentication is not enabled on this account.');
+    }
+    const verified = await verifyAdminSecondFactor(user, {
+      totpCode: code || totpCode,
+      backupCode,
+      ipAddress,
+    });
+    if (!verified) {
+      await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA session verification code', ipAddress });
+      throw ApiError.unauthorized('Invalid two-factor authentication or backup code.');
+    }
+    const token = signAccessToken(user, { twoFactorVerified: true });
+    const safeUser = {
+      id: user.id,
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      adminLevel: user.adminLevel || 'OWNER',
+      require2faSetup: false,
+      twoFactorEnabled: true,
+      twoFactorVerified: true,
+      mustChangePassword: Boolean(user.mustChangePassword),
+      phone: user.phone,
+      avatar: user.avatar,
+      status: user.status,
+      surveyorProfile: user.surveyorProfile || null,
+    };
+    return ApiResponse.success(res, { user: safeUser, token }, 'Two-factor verification successful.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const regenerateAdminBackupCodes = async (req, res, next) => {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user?.twoFactorEnabled) {
+      throw ApiError.badRequest('Enable two-factor authentication before generating backup codes.');
+    }
+    const plaintextCodes = Array.from({ length: 10 }, () =>
+      `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+    );
+    const hashedCodes = plaintextCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex')
+    );
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { twoFactorBackupCodes: JSON.stringify(hashedCodes) },
+    });
+    return ApiResponse.success(res, { backupCodes: plaintextCodes }, 'Generated 10 new single-use backup codes.');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const disableAdmin2fa = async (req, res, next) => {
+  try {
+    await prisma.user.update({
+      where: { id: req.user.id },
+      data: { twoFactorEnabled: false, twoFactorSecret: null },
+    });
+    return ApiResponse.success(res, { twoFactorEnabled: false }, 'Two-factor authentication disabled.');
   } catch (error) {
     next(error);
   }

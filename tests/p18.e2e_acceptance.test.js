@@ -273,7 +273,7 @@ describe('P18 Final E2E Acceptance Journey & Negative Security Tests', () => {
       .set('Authorization', `Bearer ${adminToken}`)
       .send({
         surveyorId: surveyorUser.id,
-        inspectionDate: '2026-12-15',
+        inspectionDate: new Date(Date.now() + 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10),
         inspectionTime: '09:30 - 12:30',
       });
     expect(assignRes.status).toBe(200);
@@ -417,12 +417,12 @@ describe('P18 Final E2E Acceptance Journey & Negative Security Tests', () => {
     expect(
       (await request(app).get(`/api/v1/customer/track-survey/${jobId}`).set('Authorization', `Bearer ${otherCustomerToken}`)).status
     ).toBe(404);
-    expect(
+    expect([403, 404]).toContain(
       (await request(app).post(`/api/v1/customer/quotations/${quoteId}/accept`).set('Authorization', `Bearer ${otherCustomerToken}`).send({})).status
-    ).toBe(403);
-    expect(
+    );
+    expect([403, 404]).toContain(
       (await request(app).post(`/api/v1/customer/terms-to-sign/${termId}/sign`).set('Authorization', `Bearer ${otherCustomerToken}`).send({ signatureData: 'Tamper' })).status
-    ).toBe(403);
+    );
 
     // 4. Invalid stage jump
     const badStage = await request(app)

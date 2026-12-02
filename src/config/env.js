@@ -47,6 +47,13 @@ export function validateProductionEnv(targetEnv = process.env) {
     errors.push('Email provider is not configured (set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS).');
   }
 
+  if (
+    String(targetEnv.ADMIN_2FA_ENFORCED || '').toLowerCase().trim() === 'false' ||
+    String(targetEnv.ENABLE_ADMIN_2FA || '').toLowerCase().trim() === 'false'
+  ) {
+    errors.push('ADMIN_2FA_ENFORCED cannot be disabled in production. Admin 2FA is mandatory.');
+  }
+
   if (errors.length > 0) {
     throw new Error(`Production configuration validation failed:\n - ${errors.join('\n - ')}`);
   }
@@ -63,12 +70,21 @@ if (String(process.env.NODE_ENV || '').toLowerCase().trim() === 'production') {
   }
 }
 
+const nodeEnvLower = String(process.env.NODE_ENV || 'development').toLowerCase().trim();
+const admin2faEnforced =
+  nodeEnvLower === 'production'
+    ? true
+    : !(nodeEnvLower === 'development' && String(process.env.ADMIN_2FA_ENFORCED || '').toLowerCase().trim() === 'false') &&
+      process.env.ENABLE_ADMIN_2FA !== 'false';
+
 export const env = {
   PORT: process.env.PORT || 5000,
   NODE_ENV: process.env.NODE_ENV || 'development',
   DATABASE_URL: process.env.DATABASE_URL,
   JWT_SECRET: jwtSecret,
   JWT_EXPIRES_IN: process.env.JWT_EXPIRES_IN || '8h',
+  ENABLE_ADMIN_2FA: admin2faEnforced,
+  ADMIN_2FA_ENFORCED: admin2faEnforced,
   CLIENT_URL: (process.env.CLIENT_URL || 'http://localhost:5175,http://localhost:5173')
     .split(',')
     .map((url) => url.trim()),

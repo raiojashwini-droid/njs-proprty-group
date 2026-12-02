@@ -3,32 +3,7 @@ import { env } from '../config/env.js';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { touchUserPresence } from '../services/userPresenceService.js';
-
-const adminSessionActivity = new Map();
-
-export const touchAdminSessionActivity = (userId, tokenVersion = 0) => {
-  adminSessionActivity.set(`${userId}:${tokenVersion}`, Date.now());
-};
-
-export const clearAdminSessionActivity = (userId, tokenVersion = 0) => {
-  adminSessionActivity.delete(`${userId}:${tokenVersion}`);
-};
-
-const getAdminIdleTimeoutMinutes = async () => {
-  try {
-    const row = await prisma.systemSetting.findUnique({
-      where: { key: 'admin_session_idle_minutes' },
-      select: { value: true },
-    });
-    if (row && row.value !== undefined && row.value !== '') {
-      const parsed = Number.parseInt(String(row.value).trim(), 10);
-      if (Number.isFinite(parsed) && parsed >= 0) return parsed;
-    }
-  } catch {
-    // Fallback to default
-  }
-  return 60;
-};
+import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
 
 export const verifyJWT = async (req, res, next) => {
   try {
@@ -68,6 +43,8 @@ export const verifyJWT = async (req, res, next) => {
         email: true,
         role: true,
         adminLevel: true,
+        require2faSetup: true,
+        twoFactorEnabled: true,
         status: true,
         avatar: true,
         tokenVersion: true,
@@ -90,21 +67,40 @@ export const verifyJWT = async (req, res, next) => {
       throw ApiError.forbidden('Client portal access is currently deactivated');
     }
 
-    // Idle timeout for admin sessions (configurable via system_settings admin_session_idle_minutes, default 60 min)
-    if (user.role === 'ADMIN') {
-      const idleMinutes = await getAdminIdleTimeoutMinutes();
-      const sessionKey = `${user.id}:${user.tokenVersion}`;
-      const lastActive = adminSessionActivity.get(sessionKey);
-      if (idleMinutes > 0 && lastActive && Date.now() - lastActive > idleMinutes * 60 * 1000) {
-        adminSessionActivity.delete(sessionKey);
-        throw ApiError.unauthorized('Admin session timed out due to inactivity. Please login again.');
+    // P42 / P55 / P57: Enforce Admin 2FA according to effective admin_2fa_policy (OFF | OPTIONAL | REQUIRED)
+    const cleanPath = String(req.originalUrl || '').split('?')[0];
+    const isAuthAllowedBefore2fa =
+      (req.method === 'GET' && cleanPath.endsWith('/auth/me')) ||
+      (req.method === 'POST' && cleanPath.endsWith('/auth/logout')) ||
+      cleanPath.includes('/auth/2fa/');
+
+    const isStaff2faRole = user.role === 'ADMIN' || user.role === 'SURVEYOR';
+    const { policy: admin2faPolicy, isProduction } =
+      isStaff2faRole
+        ? await getEffectiveAdmin2faPolicy()
+        : { policy: 'OFF', isProduction: false };
+
+    if (isStaff2faRole && admin2faPolicy !== 'OFF' && !isAuthAllowedBefore2fa) {
+      if (admin2faPolicy === 'REQUIRED' && user.require2faSetup && !user.twoFactorEnabled) {
+        throw ApiError.forbidden(
+          'Two-factor authentication setup is required before accessing the portal.',
+          'TWO_FACTOR_SETUP_REQUIRED'
+        );
       }
-      adminSessionActivity.set(sessionKey, Date.now());
+      if (user.twoFactorEnabled && decoded.twoFactorVerified !== true) {
+        throw ApiError.forbidden(
+          'Two-factor authentication verification is required for this session.',
+          'TWO_FACTOR_VERIFICATION_REQUIRED'
+        );
+      }
     }
 
     touchUserPresence(user.id, user.email);
 
     req.user = user;
+    req.twoFactorVerified = Boolean(decoded.twoFactorVerified);
+    req.admin2faPolicy = admin2faPolicy;
+    req.isProduction = isProduction;
     next();
   } catch (error) {
     next(error);

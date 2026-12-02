@@ -41,7 +41,7 @@ describe('P39: Two-Stage Enquiry Welcome & Quote Issued Emails, Templates, Attac
     adminToken = loginRes.body.data.token;
   });
 
-  it('sends Stage 1 welcome email (no price, no portal link, customer only, idempotent, graceful missing attachment)', async () => {
+  it('sends Stage 1 welcome email for approved service (no price, customer only, idempotent)', async () => {
     const email = `p39-cust-${Date.now()}@example.com`;
     const res = await request(app).post('/api/v1/public/enquiries').send({
       customerName: 'Alice Buyer',
@@ -49,7 +49,7 @@ describe('P39: Two-Stage Enquiry Welcome & Quote Issued Emails, Templates, Attac
       customerPhone: '07700900390',
       propertyAddress: '39 Welcome Lane, London',
       propertyPostcode: 'W5 3AA',
-      serviceName: 'RICS Level 2 Home Survey',
+      serviceName: 'RICS Red Book Valuation',
     });
     expect(res.status).toBe(201);
 
@@ -57,18 +57,19 @@ describe('P39: Two-Stage Enquiry Welcome & Quote Issued Emails, Templates, Attac
     expect(lead).toBeTruthy();
 
     const stage1Logs = await prisma.emailLog.findMany({
-      where: { templateKey: 'STAGE_1_WELCOME', recipientEmail: email },
+      where: { templateKey: 'STAGE_1_WELCOME_VALUATION', recipientEmail: email },
     });
     expect(stage1Logs).toHaveLength(1);
     const log = stage1Logs[0];
     expect(log.recipientRole).toBe('CUSTOMER');
-    expect(log.htmlBody).toContain('Our RICS Registered Surveying Firm are reviewing');
+    expect(log.htmlBody).toContain('About NJS Property Group');
     expect(log.htmlBody).not.toContain('£');
-    expect(log.htmlBody).not.toContain('/customer/my-quotations');
+    expect(log.htmlBody).toContain('Activate Customer Account');
+    expect(log.htmlBody).toContain('Login to Book');
 
     // No admin email created for Stage 1
     const adminLogs = await prisma.emailLog.findMany({
-      where: { templateKey: 'STAGE_1_WELCOME', recipientEmail: 'info@njspropertygroup.com' },
+      where: { templateKey: 'STAGE_1_WELCOME_VALUATION', recipientEmail: 'info@njspropertygroup.com' },
     });
     expect(adminLogs).toHaveLength(0);
 

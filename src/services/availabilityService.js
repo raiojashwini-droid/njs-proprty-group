@@ -8,6 +8,7 @@ import {
   addLondonDays,
 } from '../utils/londonTime.js';
 import { sendInspectionBookedEmail } from './emailService.js';
+import { clearHistoryCache } from './dashboardHistoryService.js';
 
 export async function getSchedulingSettings() {
   const rows = await prisma.systemSetting.findMany({
@@ -329,6 +330,8 @@ export async function bookAppointmentAtomic({
 
     return { appointment, job: updatedJob, surveyor: profile.user };
   });
+
+  clearHistoryCache();
 
   // Dispatch confirmation email & log in EmailLog (deduped)
   if (result.job.clientEmail && result.job.clientEmail.includes('@')) {

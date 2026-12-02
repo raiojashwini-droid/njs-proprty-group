@@ -3,7 +3,8 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { logger } from '../utils/logger.js';
-import { sendWebsiteEnquiryNotificationEmail, sendQuoteProposalEmail } from '../services/emailService.js';
+import { sendQuoteProposalEmail } from '../services/emailService.js';
+import { sendStage1WelcomeEmail } from '../services/twoStageEmailService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
 import { normalizeLeadStatus } from '../utils/jobStages.js';
 import { DASHBOARD_COUNTER_WHERE } from '../utils/dashboardDefinitions.js';
@@ -166,6 +167,12 @@ export const createLead = async (req, res, next) => {
       name: clientName,
       phone: clientPhone,
     }).catch((e) => console.error('[ensureCustomerUser lead error]:', e.message));
+
+    if (req.body?.sendWelcomeEmail === true) {
+      await sendStage1WelcomeEmail({ lead, force: true }).catch((e) =>
+        console.error('[createLead sendStage1WelcomeEmail error]:', e.message)
+      );
+    }
 
     return ApiResponse.created(res, { lead }, 'CRM lead captured');
   } catch (error) {
@@ -878,12 +885,21 @@ export const getClientFile = async (req, res, next) => {
 
     const primaryLead = leads[0] || null;
     const primaryJob = jobs[0] || null;
+    const primaryQuote = [...quoteMap.values()][0] || null;
+    const resolvedPostcode = primaryJob?.postcode || primaryLead?.postcode || null;
+    const resolvedAddress =
+      primaryJob?.propertyAddress ||
+      primaryLead?.propertyAddress ||
+      primaryQuote?.propertyAddress ||
+      (resolvedPostcode && resolvedPostcode !== 'N/A' ? `Postcode: ${resolvedPostcode}` : null);
 
     return ApiResponse.success(res, {
       client: {
         name: user?.name || primaryJob?.clientName || primaryLead?.clientName || 'Client',
         email: resolvedEmail || primaryJob?.clientEmail || primaryLead?.clientEmail || '',
         phone: user?.phone || primaryJob?.clientPhone || primaryLead?.clientPhone || '',
+        address: resolvedAddress,
+        postcode: resolvedPostcode,
         status: user?.status || null,
       },
       leads,

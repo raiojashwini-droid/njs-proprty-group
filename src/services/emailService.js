@@ -7,7 +7,7 @@ import { getLogoUrl, renderEmailLogoHtml } from '../utils/emailLogo.js';
 
 export { getLogoUrl, renderEmailLogoHtml };
 
-const getFrontendBaseUrl = () => {
+export const getFrontendBaseUrl = () => {
   const raw =
     process.env.FRONTEND_URL ||
     process.env.CLIENT_URL ||
@@ -464,12 +464,13 @@ export const sendQuoteProposalEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 export const sendInvoiceReceiptEmail = async ({
@@ -580,6 +581,8 @@ export const sendInvoiceReceiptEmail = async ({
       return {
         success: true,
         emailSent: true,
+        subject,
+        html,
         messageId: res?.data?.id || res?.id,
         error: null,
         provider: 'resend_live',
@@ -596,12 +599,13 @@ export const sendInvoiceReceiptEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 /**
@@ -725,6 +729,8 @@ export const sendQuoteAcceptedEmail = async ({
       return {
         success: true,
         emailSent: true,
+        subject,
+        html,
         messageId: res?.data?.id || res?.id,
         error: null,
         provider: 'resend_live',
@@ -741,12 +747,13 @@ export const sendQuoteAcceptedEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 /**
@@ -761,16 +768,29 @@ export const sendTermsSignedEmail = async ({
   signedAt,
   signerIp,
   tamperAuditHash,
+  totalFee,
+  signedPdfUrl,
+  attachments = [],
 }) => {
   const formattedClientName = capitalizeName(clientName);
   const formattedDate = signedAt ? new Date(signedAt).toLocaleString('en-GB') : new Date().toLocaleString('en-GB');
-  const subject = `RICS Terms of Engagement Signed & Confirmed: ${propertyAddress || jobRef} — NJS Property Group`;
+  const subject = `Terms accepted and signed: ${propertyAddress || jobRef} — NJS Property Group`;
+  const feeDisplay =
+    totalFee !== undefined && totalFee !== null && Number(totalFee) > 0
+      ? `£${Number(totalFee).toFixed(2)}`
+      : null;
+  const resolvedPdfLink = signedPdfUrl
+    ? signedPdfUrl.startsWith('http')
+      ? signedPdfUrl
+      : `${getFrontendBaseUrl()}${signedPdfUrl.startsWith('/') ? '' : '/'}${signedPdfUrl}`
+    : `${getFrontendBaseUrl()}/customer/terms-to-sign`;
+
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP — TERMS EXECUTED', 'Legally Binding RICS Mandate Completed')}
+      ${buildEmailHeader('NJS PROPERTY GROUP — TERMS ACCEPTED & SIGNED', 'Legally Binding RICS Mandate Completed')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-        <h2 style="color: #059669; font-size: 18px; margin-top: 0;">✓ Terms of Engagement Signed</h2>
-        <p>Dear ${escapeHtml(formattedClientName)}, thank you for executing your RICS Terms of Engagement. Your mandatory legal contract requirements are now 100% satisfied.</p>
+        <h2 style="color: #059669; font-size: 18px; margin-top: 0;">✓ Terms accepted and signed</h2>
+        <p>Dear ${escapeHtml(formattedClientName)}, thank you for accepting your quotation and executing your RICS Terms of Engagement. Your signed agreement is now confirmed and archived.</p>
         
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
           <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -779,9 +799,21 @@ export const sendTermsSignedEmail = async ({
               <td style="padding: 6px 0; font-weight: 700; color: #0B1F4D; font-family: monospace; text-align: right;">${escapeHtml(jobRef)}</td>
             </tr>
             <tr>
+              <td style="padding: 6px 0; color: #64748b;">Survey Standard:</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(surveyType || 'RICS Property Survey')}</td>
+            </tr>
+            <tr>
               <td style="padding: 6px 0; color: #64748b;">Target Property:</td>
               <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(propertyAddress || 'Subject Property')}</td>
             </tr>
+            ${
+              feeDisplay
+                ? `<tr>
+              <td style="padding: 6px 0; color: #64748b;">Agreed Fee (inc. VAT):</td>
+              <td style="padding: 6px 0; font-weight: 800; color: #059669; text-align: right;">${escapeHtml(feeDisplay)}</td>
+            </tr>`
+                : ''
+            }
             <tr>
               <td style="padding: 6px 0; color: #64748b;">Execution Timestamp:</td>
               <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(formattedDate)}</td>
@@ -798,11 +830,12 @@ export const sendTermsSignedEmail = async ({
         </div>
 
         <p style="font-size: 13px; color: #334155;">
-          Our logistics coordinator is now finalizing surveyor scheduling and estate agent key access for your site visit. You can monitor your survey progress at any time:
+          <strong>Next steps:</strong> Please settle your survey invoice via BACS / Faster Payments in your client portal so we can confirm access and book your inspection date.
         </p>
 
-        <div style="text-align: center; margin: 26px 0;">
-          <a href="${getFrontendBaseUrl()}/customer/track-survey" style="background: #0B1F4D; color: #ffffff; padding: 13px 28px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13.5px;">Track Survey Status &rarr;</a>
+        <div style="text-align: center; margin: 22px 0;">
+          <a href="${escapeHtml(resolvedPdfLink)}" style="background: #0B1F4D; color: #ffffff; padding: 12px 24px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px; margin-right: 8px;">Download Signed Terms PDF</a>
+          <a href="${getFrontendBaseUrl()}/customer/invoices-and-payments" style="background: #059669; color: #ffffff; padding: 12px 24px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">Proceed to Payment &rarr;</a>
         </div>
       </div>
       ${buildEmailFooter()}
@@ -811,46 +844,17 @@ export const sendTermsSignedEmail = async ({
 
   const resend = getResend();
   const SENDER_EMAIL = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
-  const ENQUIRY_INBOX = process.env.ENQUIRY_NOTIFICATION_EMAIL || env.ENQUIRY_NOTIFICATION_EMAIL || 'info@njspropertygroup.com';
 
   if (resend && to && to.includes('@')) {
     try {
-      // 1. Send confirmation exclusively to Customer (NEVER cc admin on customer letters)
+      // Send single confirmation exclusively to Customer (admin receives allow-listed TERMS_SIGNED notification)
       const res = await resend.emails.send({
         from: SENDER_EMAIL,
         to: [to],
         subject,
         html,
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
       });
-
-      // 2. Send distinct contract confirmation alert to Admin desk
-      if (to && to.toLowerCase() !== ENQUIRY_INBOX.toLowerCase()) {
-        await resend.emails.send({
-          from: SENDER_EMAIL,
-          to: [ENQUIRY_INBOX],
-          subject: `[CONTRACT SIGNED] Terms Executed by ${clientName || 'Client'}: ${propertyAddress || jobRef}`,
-          html: `
-            <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-              ${buildEmailHeader('NJS OPERATIONS — CONTRACT CONFIRMED', 'RICS Engagement Executed')}
-              <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-                <p><strong>Contract Notice:</strong> Client <strong>${escapeHtml(clientName)}</strong> has digitally executed the RICS Terms of Engagement.</p>
-                <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
-                  <tr><td style="padding: 6px 0; color: #64748b; width: 40%;">Job Reference:</td><td style="font-weight: 700; color: #0B1F4D;">${escapeHtml(jobRef)}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Client:</td><td>${escapeHtml(clientName)} &lt;${escapeHtml(to)}&gt;</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Property:</td><td style="font-weight: 600;">${escapeHtml(propertyAddress || 'Subject Property')}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Signed Timestamp:</td><td>${escapeHtml(formattedDate)}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;">Audit Signature:</td><td style="font-family: monospace; font-size: 11px;">${escapeHtml(tamperAuditHash || 'VERIFIED-SHA256')}</td></tr>
-                </table>
-                <p style="font-size: 13px; color: #475569;"><strong>Next Action:</strong> Allocate surveyor in calendar and confirm site key collection protocol.</p>
-                <div style="margin-top: 20px;">
-                  <a href="${getFrontendBaseUrl()}/admin/terms" style="background: #0B1F4D; color: #ffffff; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">View Executed Contract in Admin &rarr;</a>
-                </div>
-              </div>
-              ${buildEmailFooter()}
-            </div>
-          `,
-        }).catch((err) => console.error('Admin terms signed notice error:', err.message));
-      }
 
       if (res?.error) {
         console.error('[Resend Error] Terms signed email failed:', res.error);
@@ -865,6 +869,8 @@ export const sendTermsSignedEmail = async ({
       return {
         success: true,
         emailSent: true,
+        subject,
+        html,
         messageId: res?.data?.id || res?.id,
         error: null,
         provider: 'resend_live',
@@ -881,12 +887,13 @@ export const sendTermsSignedEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 /**
@@ -1093,7 +1100,7 @@ export const sendInspectionBookedEmail = async ({
           subject: `[INSPECTION CONFIRMED] ${jobRef}: ${propertyAddress || 'Subject Property'} (${formattedDate})`,
           html: `
             <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-              ${buildEmailHeader('NJS OPERATIONS — INSPECTION SCHEDULED', 'Field Rota Locked')}
+              ${buildEmailHeader('NJS OPERATIONS — INSPECTION SCHEDULED', 'Inspection Confirmed')}
               <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
                 <p><strong>Rota Notice:</strong> Physical survey inspection confirmed for <strong>${escapeHtml(propertyAddress || jobRef)}</strong>.</p>
                 <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
@@ -1127,6 +1134,8 @@ export const sendInspectionBookedEmail = async ({
       return {
         success: true,
         emailSent: true,
+        subject,
+        html,
         messageId: res?.data?.id || res?.id,
         error: null,
         provider: 'resend_live',
@@ -1143,12 +1152,13 @@ export const sendInspectionBookedEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 /**
@@ -1274,6 +1284,8 @@ export const sendReportReadyEmail = async ({
       return {
         success: true,
         emailSent: true,
+        subject,
+        html,
         messageId: res?.data?.id || res?.id,
         error: null,
         provider: 'resend_live',
@@ -1290,12 +1302,13 @@ export const sendReportReadyEmail = async ({
     }
   }
 
-  return await handleUnconfiguredOrFailedEmail({
+  const fallbackRes = await handleUnconfiguredOrFailedEmail({
     to,
     subject,
     html,
     isUnconfigured: true,
   });
+  return { ...fallbackRes, subject, html };
 };
 
 /**

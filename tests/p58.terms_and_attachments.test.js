@@ -129,12 +129,12 @@ describe('P58: Terms Templates Import/Approval & Welcome Email PDF Attachments',
 
     // Clear snagging first and test email without attachments
     const emptyTest = await request(app)
-      .post('/api/v1/settings/stage-templates/STAGE_1_WELCOME/test-send')
+      .post('/api/v1/settings/stage-templates/STAGE_1_WELCOME_SNAGGING/test-send')
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ serviceSlug: 'snagging' });
     expect(emptyTest.status).toBe(200);
     expect(emptyTest.body?.data?.attachmentsCount).toBe(0);
-    expect(emptyTest.body?.data?.html).not.toMatch(/We have enclosed a short overview/i);
+    expect(emptyTest.body?.data?.html).not.toMatch(/We've attached a sample snagging report/i);
 
     // Upload 2 valid PDFs to snagging
     const pdfBuf = Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n<<>>\n%%EOF\n');
@@ -156,7 +156,7 @@ describe('P58: Terms Templates Import/Approval & Welcome Email PDF Attachments',
 
     // Test send now includes both PDFs
     const withAttTest = await request(app)
-      .post('/api/v1/settings/stage-templates/STAGE_1_WELCOME/test-send')
+      .post('/api/v1/settings/stage-templates/STAGE_1_WELCOME_SNAGGING/test-send')
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ serviceSlug: 'snagging' });
     expect(withAttTest.status).toBe(200);

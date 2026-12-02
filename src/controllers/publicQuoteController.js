@@ -6,7 +6,7 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { calculateQuoteEstimate } from '../services/quoteEngineService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
 import { notifyAdmins } from '../services/adminNotificationService.js';
-import { sendWebsiteEnquiryNotificationEmail } from '../services/emailService.js';
+import { sendStage1WelcomeEmail } from '../services/twoStageEmailService.js';
 import { generateJobReference, generateTermReference, generateInvoiceNumber } from '../utils/references.js';
 import { renderTermsFromTemplate } from '../services/termsTemplateService.js';
 
@@ -90,16 +90,7 @@ export const postQuoteAccept = async (req, res, next) => {
         link: '/admin/leads',
       });
 
-      sendWebsiteEnquiryNotificationEmail({
-        referenceId: lead.reference,
-        customerName: data.customerName,
-        customerEmail: data.customerEmail.toLowerCase(),
-        customerPhone: data.customerPhone,
-        propertyAddress: data.propertyAddress,
-        propertyPostcode: cleanPostcode,
-        serviceName: lead.serviceType,
-        additionalNotes: lead.notes || '',
-      }).catch(() => {});
+      sendStage1WelcomeEmail({ lead }).catch(() => {});
 
       return ApiResponse.created(
         res,

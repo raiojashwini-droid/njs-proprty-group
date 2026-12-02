@@ -9,6 +9,8 @@ import {
   getSchedulingSettings,
 } from '../services/availabilityService.js';
 import { formatLondonDate, formatLondonTime, londonLocalToUtc, addLondonDays } from '../utils/londonTime.js';
+import { clearHistoryCache } from '../services/dashboardHistoryService.js';
+import { sendInspectionBookedEmail } from '../services/emailService.js';
 
 const bookSchema = z.object({
   jobId: z.coerce.number().int().positive(),
@@ -110,18 +112,26 @@ export const getAdminDiary = async (req, res, next) => {
     const startUtc = londonLocalToUtc(from, '00:00');
     const endUtc = londonLocalToUtc(addLondonDays(to, 1), '00:00');
 
-    const [surveyors, appointments, timeOffs] = await Promise.all([
+    const filterSurveyorId = req.query.surveyorId ? parseInt(req.query.surveyorId, 10) : null;
+    const filterService = req.query.service ? String(req.query.service).trim() : '';
+    const filterStatus = req.query.status ? String(req.query.status).trim().toUpperCase() : '';
+
+    const apptWhere = {
+      start: { lt: endUtc },
+      end: { gt: startUtc },
+      ...(filterSurveyorId ? { surveyorId: filterSurveyorId } : {}),
+      ...(filterStatus ? { status: filterStatus } : { status: { not: 'CANCELLED' } }),
+      ...(filterService ? { job: { serviceType: filterService } } : {}),
+    };
+
+    const [surveyors, appointments, timeOffs, availabilities, unscheduledJobs, approvalSetting] = await Promise.all([
       prisma.user.findMany({
         where: { role: 'SURVEYOR', status: 'ACTIVE' },
         select: { id: true, name: true, email: true, surveyorProfile: true },
         orderBy: { name: 'asc' },
       }),
       prisma.appointment.findMany({
-        where: {
-          status: 'SCHEDULED',
-          start: { lt: endUtc },
-          end: { gt: startUtc },
-        },
+        where: apptWhere,
         include: {
           job: {
             select: {
@@ -131,17 +141,80 @@ export const getAdminDiary = async (req, res, next) => {
               postcode: true,
               serviceType: true,
               clientName: true,
+              stage: true,
             },
           },
           surveyor: { select: { id: true, name: true } },
         },
         orderBy: { start: 'asc' },
+        take: 600,
       }),
       prisma.timeOff.findMany({
-        where: { from: { lt: endUtc }, to: { gt: startUtc } },
+        where: {
+          from: { lt: endUtc },
+          to: { gt: startUtc },
+          ...(filterSurveyorId ? { surveyorId: filterSurveyorId } : {}),
+        },
         include: { surveyor: { select: { id: true, name: true } } },
+        orderBy: { from: 'asc' },
       }),
+      prisma.availability.findMany({
+        where: {
+          active: true,
+          ...(filterSurveyorId ? { surveyorId: filterSurveyorId } : {}),
+        },
+        orderBy: [{ weekday: 'asc' }, { startTime: 'asc' }],
+      }),
+      prisma.job.findMany({
+        where: {
+          stage: { in: ['TERMS_SIGNED', 'PAID'] },
+          appointments: { none: { status: 'SCHEDULED' } },
+          ...(filterSurveyorId ? { surveyorId: filterSurveyorId } : {}),
+          ...(filterService ? { serviceType: filterService } : {}),
+        },
+        select: {
+          id: true,
+          reference: true,
+          propertyAddress: true,
+          postcode: true,
+          serviceType: true,
+          stage: true,
+          clientName: true,
+          surveyorId: true,
+          updatedAt: true,
+        },
+        orderBy: { updatedAt: 'desc' },
+        take: 200,
+      }),
+      prisma.systemSetting.findUnique({ where: { key: 'time_off_requires_approval' } }).catch(() => null),
     ]);
+
+    // Detect any overlapping appointments or time-off conflicts in the visible range
+    const conflictSet = new Set();
+    for (let i = 0; i < appointments.length; i += 1) {
+      const a = appointments[i];
+      if (a.status !== 'SCHEDULED') continue;
+      for (const t of timeOffs) {
+        if (t.surveyorId === a.surveyorId && new Date(t.from) < new Date(a.end) && new Date(t.to) > new Date(a.start)) {
+          conflictSet.add(a.id);
+        }
+      }
+      for (let j = i + 1; j < appointments.length; j += 1) {
+        const b = appointments[j];
+        if (b.status !== 'SCHEDULED' || b.surveyorId !== a.surveyorId) continue;
+        if (new Date(a.start) < new Date(b.end) && new Date(a.end) > new Date(b.start)) {
+          conflictSet.add(a.id);
+          conflictSet.add(b.id);
+        }
+      }
+    }
+
+    const services = Array.from(
+      new Set([
+        ...appointments.map((a) => a.job?.serviceType).filter(Boolean),
+        ...unscheduledJobs.map((j) => j.serviceType).filter(Boolean),
+      ])
+    ).sort();
 
     return ApiResponse.success(res, {
       from,
@@ -150,6 +223,11 @@ export const getAdminDiary = async (req, res, next) => {
       surveyors,
       appointments,
       timeOffs,
+      availabilities,
+      unscheduledJobs,
+      conflictIds: Array.from(conflictSet),
+      services,
+      timeOffRequiresApproval: String(approvalSetting?.value || '').toLowerCase() === 'true',
     });
   } catch (error) {
     next(error);
@@ -221,6 +299,45 @@ export const rescheduleAppointment = async (req, res, next) => {
       return appt;
     });
 
+    clearHistoryCache();
+
+    // Send reschedule confirmation email & in-app notification (non-blocking)
+    try {
+      const [jobInfo, srvInfo] = await Promise.all([
+        prisma.job.findUnique({ where: { id: existing.jobId } }),
+        prisma.user.findUnique({ where: { id: targetSurveyorId }, select: { id: true, name: true } }),
+      ]);
+      const timeRange = `${formatLondonTime(startDt)} - ${formatLondonTime(endDt)}`;
+      if (jobInfo?.clientEmail && jobInfo.clientEmail.includes('@')) {
+        await sendInspectionBookedEmail({
+          to: jobInfo.clientEmail,
+          clientName: jobInfo.clientName || 'Valued Client',
+          jobRef: jobInfo.reference,
+          propertyAddress: jobInfo.propertyAddress || 'Subject Property',
+          surveyType: jobInfo.serviceType || 'RICS Property Survey',
+          inspectionDate: formatLondonDate(startDt),
+          inspectionTime: timeRange,
+          surveyorName: srvInfo?.name || 'RICS Chartered Surveyor',
+        }).catch(() => {});
+      }
+      if (jobInfo?.clientId) {
+        await prisma.notification
+          .create({
+            data: {
+              userId: jobInfo.clientId,
+              role: 'CUSTOMER',
+              title: 'Inspection Appointment Rescheduled',
+              desc: `Your inspection for ${jobInfo.propertyAddress} is now scheduled for ${formatLondonDate(startDt)} (${timeRange}).`,
+              type: 'INSPECTION',
+              link: '/customer/appointment-details',
+            },
+          })
+          .catch(() => {});
+      }
+    } catch {
+      // non-blocking
+    }
+
     return ApiResponse.success(res, { appointment: updated }, 'Appointment rescheduled');
   } catch (error) {
     next(error);
@@ -287,14 +404,24 @@ export const addTimeOff = async (req, res, next) => {
       ? parseInt(req.body.surveyorId, 10)
       : req.user.id;
     const { from, to, reason } = req.body || {};
+    let resolvedReason = reason || null;
+    if (req.user.role === 'SURVEYOR') {
+      const approvalSetting = await prisma.systemSetting
+        .findUnique({ where: { key: 'time_off_requires_approval' } })
+        .catch(() => null);
+      if (String(approvalSetting?.value || '').toLowerCase() === 'true') {
+        resolvedReason = `[PENDING APPROVAL] ${resolvedReason || 'Requested day off'}`;
+      }
+    }
     const timeOff = await prisma.timeOff.create({
       data: {
         surveyorId,
         from: new Date(from),
         to: new Date(to),
-        reason: reason || null,
+        reason: resolvedReason,
       },
     });
+    clearHistoryCache();
     return ApiResponse.created(res, { timeOff }, 'Time off recorded');
   } catch (error) {
     next(error);

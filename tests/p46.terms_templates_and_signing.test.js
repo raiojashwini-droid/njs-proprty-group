@@ -180,6 +180,11 @@ describe('P46: Client Terms Templates, Blocking Rules, Versioning & Signed PDFs'
       create: { key: 'vat_number', value: 'GB123456789', category: 'FINANCIAL' },
     });
 
+    await prisma.termsTemplateVersion.updateMany({
+      where: { templateId: 'terms_l2_l3_nov_2024' },
+      data: { status: 'APPROVED' },
+    });
+
     const issueRes = await request(app)
       .post('/api/v1/terms-and-documents')
       .set('Authorization', `Bearer ${ownerToken}`)

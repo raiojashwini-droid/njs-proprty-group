@@ -2,6 +2,7 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendInspectionBookedEmail, sendReportReadyEmail, sendPostInspectionUpdateEmail } from '../services/emailService.js';
+import { clearHistoryCache } from '../services/dashboardHistoryService.js';
 import { runBookingReminderScan } from '../services/bookingReminderJob.js';
 import { getEligibleSurveyors } from '../services/availabilityService.js';
 import { generateJobReference } from '../utils/references.js';
@@ -505,28 +506,33 @@ export const assignSurveyor = async (req, res, next) => {
       ? 'BOOKED'
       : currentJob.stage;
 
-    const job = await prisma.job.update({
-      where: { id: jobId },
-      data: {
-        surveyorId: parseInt(surveyorId),
-        inspectionDate: inspectionDate ? new Date(inspectionDate) : undefined,
-        inspectionTime,
-        keyCollectionDetails,
-        ...(nextStage ? { stage: nextStage } : {}),
-      },
-      include: {
-        surveyor: { select: { id: true, name: true, email: true } },
-      },
-    });
+    const job = await prisma.$transaction(async (tx) => {
+      const updatedJob = await tx.job.update({
+        where: { id: jobId },
+        data: {
+          surveyorId: parseInt(surveyorId),
+          inspectionDate: inspectionDate ? new Date(inspectionDate) : undefined,
+          inspectionTime,
+          keyCollectionDetails,
+          ...(nextStage ? { stage: nextStage } : {}),
+        },
+        include: {
+          surveyor: { select: { id: true, name: true, email: true } },
+        },
+      });
 
-    await prisma.auditLog.create({
-      data: {
-        jobId: job.id,
-        userId: req.user.id,
-        action: 'SURVEYOR_SCHEDULED',
-        details: `Assigned surveyor ID ${surveyorId} on ${inspectionDate} (${inspectionTime})`,
-      },
+      await tx.auditLog.create({
+        data: {
+          jobId: updatedJob.id,
+          userId: req.user.id,
+          action: 'SURVEYOR_SCHEDULED',
+          details: `Assigned surveyor ID ${surveyorId} on ${inspectionDate} (${inspectionTime})`,
+        },
+      });
+
+      return updatedJob;
     });
+    clearHistoryCache();
 
     // Dispatch Inspection Booked Email to Customer & CC Admin
     let assignEmailSent = false;

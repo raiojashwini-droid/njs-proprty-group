@@ -467,7 +467,7 @@ export const getNotifications = async (req, res, next) => {
               read: false,
               type: 'payment',
               amount: `£${inv.total}`,
-              link: '/admin/quotes-and-payments',
+              link: '/admin/quotes',
             });
           }
         }
@@ -598,7 +598,7 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'report',
-              link: '/surveyor/reports',
+              link: '/surveyor/upload-reports',
             });
           } else if (j.reportGeneratedAt || j.reportPdfUrl) {
             dynamicNotifs.push({
@@ -609,7 +609,7 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'report',
-              link: '/surveyor/reports',
+              link: '/surveyor/upload-reports',
             });
           } else if (j.inspectionDate) {
             dynamicNotifs.push({
@@ -620,7 +620,7 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'booking',
-              link: '/surveyor/calendar',
+              link: '/surveyor/my-calendar',
             });
           } else {
             dynamicNotifs.push({

@@ -177,10 +177,12 @@ export const notifyAdmins = async (event, payload = {}, options = {}) => {
 
   const sendFn = options.sendEmailFn || defaultSendEmail;
   let emailResult = { emailSent: false, error: null };
-  try {
-    emailResult = await sendFn({ to: recipient, subject, html });
-  } catch (err) {
-    emailResult = { emailSent: false, error: err.message };
+  if (!options.skipEmail) {
+    try {
+      emailResult = await sendFn({ to: recipient, subject, html });
+    } catch (err) {
+      emailResult = { emailSent: false, error: err.message };
+    }
   }
 
   return {

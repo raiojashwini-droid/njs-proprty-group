@@ -191,16 +191,15 @@ describe('P11 Quote Soft Delete, 409 Guards, Restore & Role Permissions', () => 
     expect(invRes.status).toBe(409);
   });
 
-  it('soft-deletes SENT quote, updates lead to CONTACTED, excludes from lists, and supports restore', async () => {
+  it('hard-deletes SENT quote from DB, updates lead to CONTACTED, and excludes from lists', async () => {
     const delRes = await request(app)
       .delete(`/api/v1/quotations-and-payments/quotes/${deletableQuote.id}`)
       .set('Authorization', `Bearer ${adminToken}`);
     expect(delRes.status).toBe(200);
 
-    // Still in DB with deletedAt set
+    // Permanently removed from DB
     const dbRow = await prisma.quote.findUnique({ where: { id: deletableQuote.id } });
-    expect(dbRow.deletedAt).toBeTruthy();
-    expect(dbRow.deletedById).toBe(adminUser.id);
+    expect(dbRow).toBeNull();
 
     // Lead remains intact and status updated to CONTACTED
     const updatedLead = await prisma.lead.findUnique({ where: { id: lead.id } });
@@ -219,16 +218,5 @@ describe('P11 Quote Soft Delete, 409 Guards, Restore & Role Permissions', () => 
       .set('Authorization', `Bearer ${customerToken}`);
     expect(custList.status).toBe(200);
     expect(custList.body.data.quotes.some((q) => q.numericId === deletableQuote.id)).toBe(false);
-
-    // Restore endpoint brings it back
-    const restoreRes = await request(app)
-      .post(`/api/v1/quotations-and-payments/quotes/${deletableQuote.id}/restore`)
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(restoreRes.status).toBe(200);
-
-    const adminListAfter = await request(app)
-      .get('/api/v1/quotations-and-payments/quotes')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(adminListAfter.body.data.quotes.some((q) => q.id === deletableQuote.id)).toBe(true);
   });
 });
