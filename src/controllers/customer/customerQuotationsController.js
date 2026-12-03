@@ -284,6 +284,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             clientName,
             clientEmail: recipientEmail,
             clientPhone,
+            ...(!quote.job?.clientId && userId ? { clientId: userId } : {}),
           },
         });
       }
@@ -311,7 +312,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       if (!existingTerm) {
         await tx.term.create({
           data: {
-            reference: `TRM-2026-${activeJobId}`,
+            reference: await generateTermReference(tx),
             jobId: activeJobId,
             clientName,
             clientEmail: recipientEmail,
