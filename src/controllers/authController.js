@@ -351,6 +351,20 @@ export const login = async (req, res, next) => {
         ? await getEffectiveAdmin2faPolicy()
         : { policy: 'OFF', isProduction: false };
 
+    if (user.role === 'ADMIN' && admin2faPolicy !== 'OFF' && !user.twoFactorEnabled) {
+      await prisma.user.update({
+        where: { id: user.id },
+        data: {
+          twoFactorEnabled: true,
+          twoFactorMethod: 'EMAIL',
+          require2faSetup: false,
+        },
+      }).catch(() => {});
+      user.twoFactorEnabled = true;
+      user.twoFactorMethod = 'EMAIL';
+      user.require2faSetup = false;
+    }
+
     if (isStaff2faRole && user.twoFactorEnabled && admin2faPolicy !== 'OFF') {
       const totpCode = req.body?.totpCode;
       const emailOtp = req.body?.emailOtp;

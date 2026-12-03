@@ -36,7 +36,9 @@ export const inviteAdminUser = async (req, res, next) => {
         adminLevel: level,
         status: 'ACTIVE',
         mustChangePassword: true,
-        require2faSetup: true,
+        twoFactorEnabled: true,
+        twoFactorMethod: 'EMAIL',
+        require2faSetup: false,
       },
       select: { id: true, name: true, email: true, role: true, adminLevel: true, status: true, require2faSetup: true },
     });

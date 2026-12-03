@@ -196,6 +196,13 @@ export const createUser = async (req, res, next) => {
         role: normalizedRole,
         phone: phone ? String(phone).trim() : null,
         status: 'ACTIVE',
+        ...(normalizedRole === 'ADMIN' || normalizedRole === 'SURVEYOR'
+          ? {
+            twoFactorEnabled: true,
+            twoFactorMethod: 'EMAIL',
+            require2faSetup: false,
+          }
+          : {}),
         ...(normalizedRole === 'SURVEYOR'
           ? {
             surveyorProfile: {
