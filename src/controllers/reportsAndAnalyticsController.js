@@ -1,10 +1,43 @@
+import fs from 'fs';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendReportReadyEmail } from '../services/emailService.js';
-import { buildDocumentDownloadUrl } from '../utils/fileStorage.js';
+import {
+  buildDocumentDownloadUrl,
+  resolveStoragePath,
+  sanitizeDownloadFilename,
+  toRelativeStoragePath,
+  validateUploadedMagicBytes,
+} from '../utils/fileStorage.js';
 import { getAnalyticsSummary } from '../services/analyticsService.js';
 import { scheduleReviewInvitation } from '../services/trustpilotService.js';
+
+async function resolveReportPdfAttachment(job, docOverride = null) {
+  try {
+    let doc = docOverride;
+    if (!doc && job?.reportPdfUrl) {
+      const m = String(job.reportPdfUrl).match(/\/documents\/(\d+)\/download/);
+      if (m) {
+        doc = await prisma.document.findUnique({ where: { id: parseInt(m[1], 10) } });
+      }
+    }
+    if (!doc && job?.id) {
+      doc = await prisma.document.findFirst({
+        where: { jobId: job.id, type: { in: ['REPORT_FINAL', 'REPORT_DRAFT'] } },
+        orderBy: [{ version: 'desc' }, { createdAt: 'desc' }],
+      });
+    }
+    if (!doc?.storagePath) return [];
+    const absPath = resolveStoragePath(doc.storagePath);
+    if (!absPath || !fs.existsSync(absPath)) return [];
+    const filename = sanitizeDownloadFilename(doc.originalName || `${job.reference || 'NJS'}-Survey-Report.pdf`);
+    return [{ filename, content: fs.readFileSync(absPath) }];
+  } catch (err) {
+    console.warn('[resolveReportPdfAttachment] Failed to read report PDF for attachment:', err.message);
+    return [];
+  }
+}
 
 /**
  * Superadmin Menu 10: Reports & Analytics (RICS Final Reports, QA Audit, Metrics)
@@ -249,6 +282,7 @@ export const approveQaReport = async (req, res, next) => {
     // Dispatch Official Final Report Ready Email to Customer & CC Admin
     let emailSent = false;
     let emailError = null;
+    const pdfAttachments = await resolveReportPdfAttachment(job);
     try {
       if (job.clientEmail && job.clientEmail.includes('@')) {
         const emailRes = await sendReportReadyEmail({
@@ -258,6 +292,7 @@ export const approveQaReport = async (req, res, next) => {
           propertyAddress: job.propertyAddress || 'Subject Property',
           surveyType: job.serviceType || 'RICS Level 2 Home Survey',
           reportPdfUrl: job.reportPdfUrl,
+          attachments: pdfAttachments,
         });
         emailSent = Boolean(emailRes?.success);
         emailError = emailRes?.error || null;
@@ -339,6 +374,159 @@ export const uploadReportUrl = async (req, res, next) => {
 export const releaseQaReport = async (req, res, next) => {
   req.body = { ...(req.body || {}), releaseNow: true };
   return approveQaReport(req, res, next);
+};
+
+export const uploadAndSendReport = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const parsedId = parseInt(id, 10);
+
+    const existing = await prisma.job.findFirst({
+      where: {
+        OR: [
+          ...(!isNaN(parsedId) ? [{ id: parsedId }] : []),
+          { reference: String(id) },
+        ],
+      },
+    });
+    if (!existing) {
+      if (req.file?.path && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      throw ApiError.notFound('Survey job not found');
+    }
+
+    let docRecord = null;
+    let reportPdfUrl = req.body?.reportPdfUrl || existing.reportPdfUrl || null;
+
+    if (req.file) {
+      const verifiedMime = validateUploadedMagicBytes(req.file.path, ['application/pdf']);
+      const existingCount = await prisma.document.count({
+        where: { jobId: existing.id, type: 'REPORT_FINAL' },
+      });
+      docRecord = await prisma.document.create({
+        data: {
+          jobId: existing.id,
+          type: 'REPORT_FINAL',
+          storagePath: toRelativeStoragePath(req.file.path),
+          originalName: req.file.originalname,
+          mime: verifiedMime,
+          size: req.file.size,
+          uploadedById: req.user.id,
+          visibleToCustomer: true,
+          version: existingCount + 1,
+        },
+      });
+      reportPdfUrl = buildDocumentDownloadUrl(docRecord.id);
+    } else {
+      const latestDoc = await prisma.document.findFirst({
+        where: { jobId: existing.id, type: { in: ['REPORT_FINAL', 'REPORT_DRAFT'] } },
+        orderBy: [{ version: 'desc' }, { createdAt: 'desc' }],
+      });
+      if (latestDoc) {
+        docRecord = latestDoc;
+        if (!latestDoc.visibleToCustomer) {
+          await prisma.document.update({
+            where: { id: latestDoc.id },
+            data: { visibleToCustomer: true, type: 'REPORT_FINAL' },
+          });
+        }
+        if (!reportPdfUrl) {
+          reportPdfUrl = buildDocumentDownloadUrl(latestDoc.id);
+        }
+      }
+    }
+
+    if (!reportPdfUrl) {
+      throw ApiError.badRequest('Please upload a PDF report file before sending to the client.');
+    }
+
+    const now = new Date();
+    const job = await prisma.job.update({
+      where: { id: existing.id },
+      data: {
+        reportPdfUrl,
+        reportGeneratedAt: existing.reportGeneratedAt || now,
+        qaApprovedAt: now,
+        qaApprovedBy: req.user.name || req.user.email,
+        stage: 'COMPLETE',
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: job.id,
+        userId: req.user.id,
+        action: 'REPORT_UPLOADED_AND_SENT',
+        details: `Report PDF uploaded and dispatched to client by ${req.user.name} (${reportPdfUrl}).`,
+      },
+    });
+
+    const pdfAttachments = await resolveReportPdfAttachment(job, docRecord);
+    let emailSent = false;
+    let emailError = null;
+
+    try {
+      if (job.clientEmail && job.clientEmail.includes('@')) {
+        const emailRes = await sendReportReadyEmail({
+          to: job.clientEmail,
+          clientName: job.clientName || 'Valued Client',
+          jobRef: job.reference,
+          propertyAddress: job.propertyAddress || 'Subject Property',
+          surveyType: job.serviceType || 'RICS Level 2 Home Survey',
+          reportPdfUrl: job.reportPdfUrl,
+          attachments: pdfAttachments,
+        });
+        emailSent = Boolean(emailRes?.success);
+        emailError = emailRes?.error || null;
+      }
+
+      let targetCustomerId = job.clientId || null;
+      if (!targetCustomerId && job.clientEmail && job.clientEmail.includes('@')) {
+        const targetUser = await prisma.user.findFirst({
+          where: { email: job.clientEmail.toLowerCase().trim() },
+          select: { id: true },
+        });
+        if (targetUser) targetCustomerId = targetUser.id;
+      }
+      if (targetCustomerId) {
+        await prisma.notification.create({
+          data: {
+            userId: targetCustomerId,
+            role: 'CUSTOMER',
+            title: '🎉 RICS Survey Report Ready',
+            desc: `Your accredited RICS survey report for ${job.propertyAddress} is ready and attached to your email.`,
+            type: 'report',
+            link: '/customer/my-reports',
+          },
+        });
+      }
+    } catch (emailErr) {
+      console.error('[uploadAndSendReport] email/notification error:', emailErr.message);
+      emailError = emailErr.message;
+    }
+
+    try {
+      await scheduleReviewInvitation(job);
+    } catch (tpErr) {
+      console.error('[uploadAndSendReport scheduleReviewInvitation] error:', tpErr.message);
+    }
+
+    return ApiResponse.success(
+      res,
+      {
+        job,
+        documentId: docRecord?.id || null,
+        reportPdfUrl,
+        pdfAttached: pdfAttachments.length > 0,
+        emailSent,
+        emailError,
+      },
+      emailSent
+        ? `Report PDF uploaded and emailed to ${job.clientEmail}`
+        : `Report PDF saved (${emailError || 'email pending'})`
+    );
+  } catch (error) {
+    next(error);
+  }
 };
 
 export const rejectQaReport = async (req, res, next) => {

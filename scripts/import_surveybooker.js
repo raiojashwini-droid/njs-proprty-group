@@ -32,18 +32,34 @@ function parseCsvLine(line) {
   return out;
 }
 
+function cleanCellValue(val) {
+  if (val === undefined || val === null) return '';
+  const trimmed = String(val).trim();
+  if (!trimmed || trimmed === '-' || trimmed.toUpperCase() === 'N/A') return '';
+  return trimmed;
+}
+
 function resolveField(rowObj, aliases) {
   for (const alias of aliases || []) {
-    if (rowObj[alias] !== undefined && rowObj[alias] !== '') {
-      return String(rowObj[alias]).trim();
-    }
+    const direct = cleanCellValue(rowObj[alias]);
+    if (direct) return direct;
     const lower = alias.toLowerCase();
     for (const k of Object.keys(rowObj)) {
-      if (k.toLowerCase() === lower && rowObj[k] !== '') {
-        return String(rowObj[k]).trim();
+      if (k.toLowerCase() === lower) {
+        const matched = cleanCellValue(rowObj[k]);
+        if (matched) return matched;
       }
     }
   }
+  return '';
+}
+
+function extractPostcodeFromAddress(addr) {
+  if (!addr) return '';
+  const full = String(addr).match(/\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i);
+  if (full) return full[1].toUpperCase().replace(/\s+/, ' ').trim();
+  const outward = String(addr).match(/,\s*([A-Z]{1,2}\d[A-Z\d]?)\s*$/i);
+  if (outward) return outward[1].toUpperCase().trim();
   return '';
 }
 
@@ -86,25 +102,51 @@ function looksLikeMessyAddress(address, clientName) {
 }
 
 async function* streamCsvRows(filePath) {
-  const rl = readline.createInterface({
-    input: fs.createReadStream(filePath, { encoding: 'utf8' }),
-    crlfDelay: Infinity,
-  });
+  const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
   let headers = null;
-  for await (const rawLine of rl) {
-    const line = rawLine.replace(/^\uFEFF/, '');
-    if (!line.trim()) continue;
-    const cols = parseCsvLine(line);
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+
+  const emitRow = (cols) => {
+    if (!cols.some((c) => c !== '')) return null;
     if (!headers) {
       headers = cols;
-      continue;
+      return null;
     }
     const obj = {};
     for (let i = 0; i < headers.length; i += 1) {
       obj[headers[i]] = cols[i] ?? '';
     }
-    yield { headers, row: obj };
+    return { headers, row: obj };
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      row.push(cur.trim());
+      cur = '';
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cur.trim());
+      const item = emitRow(row);
+      if (item) yield item;
+      row = [];
+      cur = '';
+    } else {
+      cur += ch;
+    }
   }
+  row.push(cur.trim());
+  const last = emitRow(row);
+  if (last) yield last;
 }
 
 export async function runSurveyBookerImport({
@@ -383,7 +425,7 @@ export async function runSurveyBookerImport({
       const clientEmail = resolveField(row, mapping.columns.clientEmail);
       const clientPhone = resolveField(row, mapping.columns.clientPhone);
       const propertyAddress = resolveField(row, mapping.columns.propertyAddress);
-      const postcode = resolveField(row, mapping.columns.postcode);
+      const postcode = resolveField(row, mapping.columns.postcode) || extractPostcodeFromAddress(propertyAddress);
       const serviceType = resolveField(row, mapping.columns.serviceType);
       const rawStatus = resolveField(row, mapping.columns.status);
       const companyName = resolveField(row, mapping.columns.companyName);

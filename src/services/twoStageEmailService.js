@@ -33,11 +33,12 @@ const loadWelcomeHtmlFile = (filename) => {
 
 export const ATTACHMENT_CATEGORIES = [
   { slug: 'valuation', label: 'RICS Red Book Valuation', mappedSurveyTypes: 'RICS Valuation / Red Book Valuation' },
-  { slug: 'damp', label: 'Damp Survey', mappedSurveyTypes: 'Damp & Timber / Defect Survey' },
+  { slug: 'damp', label: 'Damp Survey', mappedSurveyTypes: 'Damp Survey / Damp & Timber Survey' },
+  { slug: 'defect', label: 'Defect Inspection', mappedSurveyTypes: 'Defect Inspection / Defect Report' },
   { slug: 'snagging', label: 'Snagging Inspection', mappedSurveyTypes: 'Snagging / New Build Inspection' },
   { slug: 'expert-witness', label: 'Expert Witness', mappedSurveyTypes: 'Expert Witness / CPR Part 35 (No auto-attachment)' },
-  { slug: 'level-2', label: 'Level 2 Home Survey', mappedSurveyTypes: 'Level 2 / Homebuyer Survey (Template pending)' },
-  { slug: 'level-3', label: 'Level 3 Building Survey', mappedSurveyTypes: 'Level 3 / Building Survey (Template pending)' },
+  { slug: 'level-2', label: 'Level 2 Home Survey', mappedSurveyTypes: 'Level 2 / Homebuyer Survey (Sample report attached)' },
+  { slug: 'level-3', label: 'Level 3 Building Survey', mappedSurveyTypes: 'Level 3 / Building Survey (Sample report attached)' },
 ];
 
 export const WELCOME_SERVICE_SPECS = {
@@ -93,6 +94,71 @@ export const WELCOME_SERVICE_SPECS = {
     portalDescriptionHtml:
       "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can track your instruction, share relevant documents and contact our team. Once an expert is appointed, you'll have a direct way to contact them about the agreed instruction.</p>",
   },
+  defect: {
+    slug: 'defect',
+    stageKey: 'STAGE_1_WELCOME_DEFECT',
+    name: 'Stage 1 Welcome — Defect Inspection',
+    subject: 'Your Defect Inspection | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'defect.html',
+    attachmentSlug: 'defect',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample defect inspection report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient.</p>",
+  },
+  'level-2': {
+    slug: 'level-2',
+    stageKey: 'STAGE_1_WELCOME_LEVEL_2',
+    name: 'Stage 1 Welcome — RICS Level 2 Home Survey (Draft — Pending Client Wording)',
+    subject: 'Your RICS Level 2 Home Survey | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'level-2.html',
+    attachmentSlug: 'level-2',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample RICS Level 2 survey report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient.</p>",
+  },
+  'level-2-valuation': {
+    slug: 'level-2-valuation',
+    stageKey: 'STAGE_1_WELCOME_LEVEL_2_VALUATION',
+    name: 'Stage 1 Welcome — RICS Level 2 with Valuation (Draft — Pending Client Wording)',
+    subject: 'Your RICS Level 2 Home Survey & Valuation | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'level-2-valuation.html',
+    attachmentSlug: 'level-2',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample RICS Level 2 survey report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient.</p>",
+  },
+  'level-3': {
+    slug: 'level-3',
+    stageKey: 'STAGE_1_WELCOME_LEVEL_3',
+    name: 'Stage 1 Welcome — RICS Level 3 Building Survey (Draft — Pending Client Wording)',
+    subject: 'Your RICS Level 3 Building Survey | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'level-3.html',
+    attachmentSlug: 'level-3',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample RICS Level 3 building survey report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient.</p>",
+  },
+  'level-3-valuation': {
+    slug: 'level-3-valuation',
+    stageKey: 'STAGE_1_WELCOME_LEVEL_3_VALUATION',
+    name: 'Stage 1 Welcome — RICS Level 3 with Valuation (Draft — Pending Client Wording)',
+    subject: 'Your RICS Level 3 Building Survey & Valuation | {{propertyAddress}}',
+    subjectAssumed: true,
+    templateFile: 'level-3-valuation.html',
+    attachmentSlug: 'level-3',
+    requiresAttachment: true,
+    sampleSentence: "<p>We've attached a sample RICS Level 3 building survey report for your reference.</p>",
+    portalDescriptionHtml:
+      "<p>Click the button above to create your password and access your secure client portal. It's available 24/7, so you can view your quotation, complete documents, track your request and contact our team whenever convenient.</p>",
+  },
 };
 
 export const DEFAULT_STAGE_TEMPLATES = {
@@ -123,6 +189,41 @@ export const DEFAULT_STAGE_TEMPLATES = {
     subject: WELCOME_SERVICE_SPECS['expert-witness'].subject,
     enabled: true,
     bodyHtml: loadWelcomeHtmlFile('expert-witness.html'),
+  },
+  STAGE_1_WELCOME_DEFECT: {
+    stageKey: 'STAGE_1_WELCOME_DEFECT',
+    name: WELCOME_SERVICE_SPECS.defect.name,
+    subject: WELCOME_SERVICE_SPECS.defect.subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('defect.html'),
+  },
+  STAGE_1_WELCOME_LEVEL_2: {
+    stageKey: 'STAGE_1_WELCOME_LEVEL_2',
+    name: WELCOME_SERVICE_SPECS['level-2'].name,
+    subject: WELCOME_SERVICE_SPECS['level-2'].subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('level-2.html'),
+  },
+  STAGE_1_WELCOME_LEVEL_2_VALUATION: {
+    stageKey: 'STAGE_1_WELCOME_LEVEL_2_VALUATION',
+    name: WELCOME_SERVICE_SPECS['level-2-valuation'].name,
+    subject: WELCOME_SERVICE_SPECS['level-2-valuation'].subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('level-2-valuation.html'),
+  },
+  STAGE_1_WELCOME_LEVEL_3: {
+    stageKey: 'STAGE_1_WELCOME_LEVEL_3',
+    name: WELCOME_SERVICE_SPECS['level-3'].name,
+    subject: WELCOME_SERVICE_SPECS['level-3'].subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('level-3.html'),
+  },
+  STAGE_1_WELCOME_LEVEL_3_VALUATION: {
+    stageKey: 'STAGE_1_WELCOME_LEVEL_3_VALUATION',
+    name: WELCOME_SERVICE_SPECS['level-3-valuation'].name,
+    subject: WELCOME_SERVICE_SPECS['level-3-valuation'].subject,
+    enabled: true,
+    bodyHtml: loadWelcomeHtmlFile('level-3-valuation.html'),
   },
   STAGE_2_QUOTE_ISSUED: {
     stageKey: 'STAGE_2_QUOTE_ISSUED',
@@ -163,8 +264,23 @@ export function resolveWelcomeServiceSlug(serviceName = '') {
   if (s === 'snagging' || s.includes('snagging')) {
     return 'snagging';
   }
+  if (s === 'defect' || s.includes('defect')) {
+    return 'defect';
+  }
   if (s === 'expert-witness' || s.includes('expert witness') || s.includes('part 35') || s.includes('cpr')) {
     return 'expert-witness';
+  }
+  if (s === 'level-2-valuation' || (s.includes('level 2') && s.includes('valuation'))) {
+    return 'level-2-valuation';
+  }
+  if (s === 'level-2' || s.includes('level 2') || s.includes('homebuyer')) {
+    return 'level-2';
+  }
+  if (s === 'level-3-valuation' || (s.includes('level 3') && s.includes('valuation'))) {
+    return 'level-3-valuation';
+  }
+  if (s === 'level-3' || s.includes('level 3') || s.includes('building survey')) {
+    return 'level-3';
   }
   return null;
 }
@@ -174,9 +290,12 @@ export async function getWelcomeServiceMapping() {
     valuation: 'STAGE_1_WELCOME_VALUATION',
     damp: 'STAGE_1_WELCOME_DAMP',
     snagging: 'STAGE_1_WELCOME_SNAGGING',
+    defect: 'STAGE_1_WELCOME_DEFECT',
     'expert-witness': 'STAGE_1_WELCOME_EXPERT_WITNESS',
-    'level-2': null,
-    'level-3': null,
+    'level-2': 'STAGE_1_WELCOME_LEVEL_2',
+    'level-2-valuation': 'STAGE_1_WELCOME_LEVEL_2_VALUATION',
+    'level-3': 'STAGE_1_WELCOME_LEVEL_3',
+    'level-3-valuation': 'STAGE_1_WELCOME_LEVEL_3_VALUATION',
   };
   try {
     const row = await prisma.systemSetting.findUnique({ where: { key: 'welcome_service_mapping' } });
@@ -203,6 +322,7 @@ export function mapServiceToAttachmentSlug(serviceName = '') {
     return 'valuation';
   }
   if (s === 'damp' || s.includes('damp')) return 'damp';
+  if (s === 'defect' || s.includes('defect')) return 'defect';
   if (s === 'snagging' || s.includes('snagging')) return 'snagging';
   if (s === 'level-2' || s.includes('level 2') || s.includes('homebuyer')) return 'level-2';
   if (s === 'level-3' || s.includes('level 3') || s.includes('building survey')) return 'level-3';

@@ -258,7 +258,7 @@ export function checkCoolingOffWarning({ term, quote, inspectionDate }) {
 export function buildCancellationFormPayload({ term, job, company }) {
   return {
     recipientName: company?.legalName || 'NJS Property Group Ltd',
-    recipientAddress: company?.registeredOfficeAddress || '203 West Street, Fareham, PO16 0EN',
+    recipientAddress: company?.registeredOfficeAddress || 'The Belmont, Belmont Road, Uxbridge, UB8 1HE',
     recipientEmail: company?.email || 'info@njspropertygroup.com',
     service: job?.serviceType || term?.documentTitle || 'Survey & Valuation',
     orderedDate: (term?.signedAt || term?.createdAt || new Date()).toISOString().slice(0, 10),
@@ -266,7 +266,7 @@ export function buildCancellationFormPayload({ term, job, company }) {
     propertyAddress: job?.propertyAddress || '',
     orderReference: term?.reference || job?.reference || '',
     noticeText:
-      `To ${company?.legalName || 'NJS Property Group Ltd'}, ${company?.registeredOfficeAddress || '203 West Street, Fareham, PO16 0EN'}; ${company?.email || 'info@njspropertygroup.com'}.\n` +
+      `To ${company?.legalName || 'NJS Property Group Ltd'}, ${company?.registeredOfficeAddress || 'The Belmont, Belmont Road, Uxbridge, UB8 1HE'}; ${company?.email || 'info@njspropertygroup.com'}.\n` +
       `I/We hereby give notice that I/We cancel my/our contract for ${job?.serviceType || 'the survey service'}, ordered on ${(term?.signedAt || term?.createdAt || new Date()).toISOString().slice(0, 10)}.\n` +
       `Client name(s): ${term?.clientName || job?.clientName || ''}\n` +
       `Address: ${job?.propertyAddress || ''}\n` +

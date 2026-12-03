@@ -74,9 +74,9 @@ export const CLIENT_TERMS_SOURCES = [
   {
     templateId: 'defect_report',
     title: 'Defect Report Terms of Engagement',
-    relPath: 'natasha2798-attachments/Defect Report Terms - Google Docs.html',
-    versionLabel: '2026-11',
-    effectiveDate: '2026-11-01',
+    relPath: 'Defect Report Terms.docx',
+    versionLabel: '2026-12',
+    effectiveDate: '2026-12-02',
   },
 ];
 

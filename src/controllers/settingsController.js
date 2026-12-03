@@ -19,8 +19,8 @@ const FORBIDDEN_DB_SECRET_KEYS = new Set([
 const DEFAULT_PRACTICE_SETTINGS = [
   { key: 'company_legal_name', value: 'NJS Property Group Ltd', category: 'COMPANY' },
   { key: 'company_number', value: '14367377', category: 'COMPANY' },
-  { key: 'registered_office_address', value: '203 West Street, Fareham, PO16 0EN (England)', category: 'COMPANY' },
-  { key: 'trading_address', value: 'Belmont House, Uxbridge, UB8 1QS', category: 'COMPANY' },
+  { key: 'registered_office_address', value: 'The Belmont, Belmont Road, Uxbridge, UB8 1HE', category: 'COMPANY' },
+  { key: 'trading_address', value: 'The Belmont, Belmont Road, Uxbridge, UB8 1HE', category: 'COMPANY' },
   { key: 'phone_main', value: '0333 305 2777', category: 'COMPANY' },
   { key: 'phone_mobile', value: '07444 918809', category: 'COMPANY' },
   { key: 'email_info', value: 'info@njspropertygroup.com', category: 'COMPANY' },

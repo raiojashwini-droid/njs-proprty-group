@@ -15,8 +15,16 @@ if ((isExplicitLive || !isLocalhost) && process.env.NODE_ENV === 'development') 
   process.exit(1);
 }
 
+const buildPooledDbUrl = (rawUrl) => {
+  if (!rawUrl || rawUrl.includes('connection_limit=')) return rawUrl;
+  const sep = rawUrl.includes('?') ? '&' : '?';
+  return `${rawUrl}${sep}connection_limit=20&pool_timeout=30`;
+};
+
 const prismaClientSingleton = () => {
+  const pooledUrl = buildPooledDbUrl(process.env.DATABASE_URL);
   return new PrismaClient({
+    ...(pooledUrl ? { datasources: { db: { url: pooledUrl } } } : {}),
     log: process.env.DEBUG_PRISMA === 'true' ? ['query', 'error', 'warn'] : ['error', 'warn'],
   });
 };

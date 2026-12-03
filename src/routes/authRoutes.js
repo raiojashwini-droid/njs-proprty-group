@@ -10,6 +10,8 @@ import {
   resetPassword,
   setupAdmin2fa,
   verifyAdmin2fa,
+  sendTwoFactorEmailOtp,
+  verifyEmail2faSetup,
   verifyAdmin2faSession,
   getAdmin2faStatus,
   regenerateAdminBackupCodes,
@@ -38,6 +40,8 @@ router.post('/change-password', verifyJWT, changePassword);
 router.get('/2fa/status', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), getAdmin2faStatus);
 router.post('/2fa/setup', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), setupAdmin2fa);
 router.post('/2fa/verify', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), verifyAdmin2fa);
+router.post('/2fa/send-email-otp', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), sendTwoFactorEmailOtp);
+router.post('/2fa/verify-email-setup', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), verifyEmail2faSetup);
 router.post('/2fa/verify-session', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), verifyAdmin2faSession);
 router.post('/2fa/backup-codes', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), regenerateAdminBackupCodes);
 router.post('/2fa/disable', verifyJWT, authorizeRoles('ADMIN', 'SURVEYOR'), disableAdmin2fa);

@@ -124,7 +124,7 @@ export async function rotateStaffCredentials(
     let emailSent = false;
     if (sendEmails) {
       try {
-        await sendViaProvider({
+        const emailRes = await sendViaProvider({
           from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
           to: [user.email],
           subject: 'NJS Property Group — Action Required: Set New Password & 2FA',
@@ -138,7 +138,10 @@ export async function rotateStaffCredentials(
           templateKey: 'STAFF_CREDENTIALS_ROTATED',
           recipientRole: user.role,
         });
-        emailSent = true;
+        emailSent = Boolean(emailRes?.success);
+        if (!emailSent) {
+          console.warn(`[rotateStaffCredentials] Email not sent to ${user.email}:`, emailRes?.error || 'unknown error');
+        }
       } catch (err) {
         console.warn(`[rotateStaffCredentials] Failed to email ${user.email}:`, err?.message || err);
       }

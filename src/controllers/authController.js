@@ -9,6 +9,7 @@ import { touchUserPresence, clearUserPresence } from '../services/userPresenceSe
 import { validatePasswordPolicy } from '../utils/passwordPolicy.js';
 import { generateActivationToken } from '../services/customerUserService.js';
 import { sendPortalActivationEmail, sendPasswordResetEmail } from '../services/emailService.js';
+import { sendViaProvider } from '../services/emailProvider.js';
 import { clearLoginLockoutForEmail } from '../middlewares/rateLimiter.js';
 import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
 import {
@@ -59,7 +60,78 @@ const signAccessToken = (user, { twoFactorVerified = false } = {}) =>
     { expiresIn: env.JWT_EXPIRES_IN }
   );
 
-const verifyAdminSecondFactor = async (user, { totpCode, backupCode, ipAddress }) => {
+const generateAndSendEmailOtp = async (user, ipAddress = null) => {
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      twoFactorEmailOtpHash: otpHash,
+      twoFactorEmailOtpExpiresAt: expiresAt,
+    },
+  });
+
+  const recipients = [user.email];
+  const copyEmail = String(process.env.TWO_FA_OTP_COPY_EMAIL || '').trim().toLowerCase();
+  if (copyEmail && copyEmail.includes('@') && copyEmail !== String(user.email).toLowerCase()) {
+    recipients.push(copyEmail);
+  }
+
+  await sendViaProvider({
+    from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
+    to: recipients,
+    subject: `Your NJS Property Group Verification Code: ${otp}`,
+    html: [
+      `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">`,
+      `<h2 style="color:#0B1F4D;margin-top:0;">Two-Factor Login Verification</h2>`,
+      `<p>Hello ${user.name || 'Team Member'},</p>`,
+      `<p>Use the 6-digit verification code below to complete your sign-in to NJS Property Group:</p>`,
+      `<div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0B1F4D;background:#F1F5F9;padding:14px 20px;border-radius:8px;text-align:center;margin:18px 0;">${otp}</div>`,
+      `<p style="color:#475569;font-size:13px;">This code expires in 10 minutes and can only be used once. If you did not attempt to sign in, please reset your password immediately.</p>`,
+      `</div>`,
+    ].join(''),
+    templateKey: 'TWO_FACTOR_EMAIL_OTP',
+    recipientRole: user.role,
+  }).catch((err) => {
+    console.warn('[2FA Email OTP] Failed to send email:', err?.message || err);
+  });
+
+  await recordAuthAudit({
+    userId: user.id,
+    action: 'TWO_FACTOR_EMAIL_OTP_SENT',
+    details: `Email OTP dispatched to ${user.email}`,
+    ipAddress,
+  });
+
+  return { expiresInMinutes: 10 };
+};
+
+const verifyEmailOtpForUser = async (user, rawCode) => {
+  const cleanCode = String(rawCode || '').trim();
+  if (!/^\d{6}$/.test(cleanCode)) return false;
+  if (!user.twoFactorEmailOtpHash || !user.twoFactorEmailOtpExpiresAt) return false;
+  if (new Date(user.twoFactorEmailOtpExpiresAt).getTime() <= Date.now()) return false;
+
+  const candidateHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
+  const storedBuf = Buffer.from(String(user.twoFactorEmailOtpHash), 'utf8');
+  const candidateBuf = Buffer.from(candidateHash, 'utf8');
+  if (storedBuf.length !== candidateBuf.length || !crypto.timingSafeEqual(storedBuf, candidateBuf)) {
+    return false;
+  }
+
+  await prisma.user.update({
+    where: { id: user.id },
+    data: {
+      twoFactorEmailOtpHash: null,
+      twoFactorEmailOtpExpiresAt: null,
+    },
+  });
+  return true;
+};
+
+const verifyAdminSecondFactor = async (user, { totpCode, emailOtp, backupCode, ipAddress }) => {
   if (backupCode) {
     const hash = crypto.createHash('sha256').update(String(backupCode).trim().toUpperCase()).digest('hex');
     let stored = [];
@@ -80,14 +152,23 @@ const verifyAdminSecondFactor = async (user, { totpCode, backupCode, ipAddress }
     }
     return false;
   }
+  if (emailOtp) {
+    return verifyEmailOtpForUser(user, emailOtp);
+  }
   if (totpCode) {
-    let secretPlain = '';
-    try {
-      secretPlain = decryptSecret(user.twoFactorSecret);
-    } catch {
-      throw ApiError.internal('Two-factor configuration error.');
+    if (user.twoFactorSecret) {
+      try {
+        const secretPlain = decryptSecret(user.twoFactorSecret);
+        if (verifyTotpCode(secretPlain, totpCode)) {
+          return true;
+        }
+      } catch {
+        // Fall through to email OTP check if configured
+      }
     }
-    return verifyTotpCode(secretPlain, totpCode);
+    if (user.twoFactorEmailOtpHash) {
+      return verifyEmailOtpForUser(user, totpCode);
+    }
   }
   return false;
 };
@@ -272,8 +353,13 @@ export const login = async (req, res, next) => {
 
     if (isStaff2faRole && user.twoFactorEnabled && admin2faPolicy !== 'OFF') {
       const totpCode = req.body?.totpCode;
+      const emailOtp = req.body?.emailOtp;
       const backupCode = req.body?.backupCode;
-      if (!totpCode && !backupCode) {
+      const twoFactorMethod = user.twoFactorMethod || 'TOTP';
+      if (!totpCode && !emailOtp && !backupCode) {
+        if (twoFactorMethod === 'EMAIL') {
+          await generateAndSendEmailOtp(user, ipAddress).catch(() => {});
+        }
         const pendingToken = signAccessToken(user, { twoFactorVerified: false });
         return res.status(403).json({
           success: false,
@@ -290,15 +376,19 @@ export const login = async (req, res, next) => {
             require2faSetup: false,
             twoFactorEnabled: true,
             twoFactorVerified: false,
+            twoFactorMethod,
             admin2faPolicy,
             isProduction,
           },
-          message: 'Two-factor authentication code is required.',
+          message:
+            twoFactorMethod === 'EMAIL'
+              ? `A 6-digit verification code has been sent to ${user.email}.`
+              : 'Two-factor authentication code is required.',
           errors: [],
         });
       }
 
-      const verified2fa = await verifyAdminSecondFactor(user, { totpCode, backupCode, ipAddress });
+      const verified2fa = await verifyAdminSecondFactor(user, { totpCode, emailOtp, backupCode, ipAddress });
       if (!verified2fa) {
         await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA/backup code', ipAddress });
         throw ApiError.unauthorized('Invalid two-factor authentication code.');
@@ -338,6 +428,7 @@ export const login = async (req, res, next) => {
       status: user.status,
       twoFactorEnabled: Boolean(user.twoFactorEnabled),
       twoFactorVerified: Boolean(twoFactorVerified),
+      twoFactorMethod: user.twoFactorMethod || 'TOTP',
       admin2faPolicy,
       isProduction,
       surveyorProfile: user.surveyorProfile || null,
@@ -365,6 +456,7 @@ export const getMe = async (req, res, next) => {
         adminLevel: true,
         require2faSetup: true,
         twoFactorEnabled: true,
+        twoFactorMethod: true,
         phone: true,
         avatar: true,
         status: true,
@@ -391,6 +483,7 @@ export const getMe = async (req, res, next) => {
           require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
           twoFactorEnabled: Boolean(user.twoFactorEnabled),
           twoFactorVerified: Boolean(req.twoFactorVerified),
+          twoFactorMethod: user.twoFactorMethod || 'TOTP',
           admin2faPolicy,
           isProduction,
         },
@@ -750,6 +843,7 @@ export const verifyAdmin2fa = async (req, res, next) => {
       where: { id: req.user.id },
       data: {
         twoFactorEnabled: true,
+        twoFactorMethod: 'TOTP',
         require2faSetup: false,
         twoFactorBackupCodes: JSON.stringify(hashedCodes),
       },
@@ -757,8 +851,79 @@ export const verifyAdmin2fa = async (req, res, next) => {
     const verifiedToken = signAccessToken(updatedUser, { twoFactorVerified: true });
     return ApiResponse.success(
       res,
-      { twoFactorEnabled: true, twoFactorVerified: true, token: verifiedToken, backupCodes: plaintextCodes },
+      { twoFactorEnabled: true, twoFactorVerified: true, twoFactorMethod: 'TOTP', token: verifiedToken, backupCodes: plaintextCodes },
       'Two-factor authentication enabled. Save your 10 backup codes securely.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const sendTwoFactorEmailOtp = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Two-factor authentication is currently disabled.');
+    }
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'SURVEYOR')) {
+      throw ApiError.forbidden('Staff access required.');
+    }
+    const ipAddress = getClientIp(req);
+    const { expiresInMinutes } = await generateAndSendEmailOtp(user, ipAddress);
+    return ApiResponse.success(
+      res,
+      { sent: true, email: user.email, expiresInMinutes },
+      `Verification code sent to ${user.email}.`
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const verifyEmail2faSetup = async (req, res, next) => {
+  try {
+    if (!env.ENABLE_ADMIN_2FA) {
+      throw ApiError.forbidden('Two-factor authentication is currently disabled.');
+    }
+    const { code } = req.body || {};
+    const user = await prisma.user.findUnique({ where: { id: req.user.id } });
+    if (!user || (user.role !== 'ADMIN' && user.role !== 'SURVEYOR')) {
+      throw ApiError.forbidden('Staff access required.');
+    }
+    const ok = await verifyEmailOtpForUser(user, code);
+    if (!ok) {
+      throw ApiError.badRequest('Invalid or expired email verification code.');
+    }
+
+    const plaintextCodes = Array.from({ length: 10 }, () =>
+      `${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`
+    );
+    const hashedCodes = plaintextCodes.map((c) =>
+      crypto.createHash('sha256').update(c).digest('hex')
+    );
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data: {
+        twoFactorEnabled: true,
+        twoFactorMethod: 'EMAIL',
+        require2faSetup: false,
+        twoFactorBackupCodes: JSON.stringify(hashedCodes),
+      },
+    });
+
+    await recordAuthAudit({
+      userId: updatedUser.id,
+      action: 'TWO_FACTOR_EMAIL_ENABLED',
+      details: `Email OTP 2FA enabled for ${updatedUser.email}`,
+      ipAddress: getClientIp(req),
+    });
+
+    const verifiedToken = signAccessToken(updatedUser, { twoFactorVerified: true });
+    return ApiResponse.success(
+      res,
+      { twoFactorEnabled: true, twoFactorVerified: true, twoFactorMethod: 'EMAIL', token: verifiedToken, backupCodes: plaintextCodes },
+      'Email two-factor authentication enabled. Save your 10 backup codes securely.'
     );
   } catch (error) {
     next(error);
@@ -771,6 +936,7 @@ export const getAdmin2faStatus = async (req, res, next) => {
       where: { id: req.user.id },
       select: {
         twoFactorEnabled: true,
+        twoFactorMethod: true,
         require2faSetup: true,
         twoFactorBackupCodes: true,
       },
@@ -785,6 +951,7 @@ export const getAdmin2faStatus = async (req, res, next) => {
     const { policy: admin2faPolicy, source: policySource, isProduction } = await getEffectiveAdmin2faPolicy();
     return ApiResponse.success(res, {
       twoFactorEnabled: Boolean(user?.twoFactorEnabled),
+      twoFactorMethod: user?.twoFactorMethod || 'TOTP',
       require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user?.require2faSetup && !user?.twoFactorEnabled),
       twoFactorVerified: Boolean(req.twoFactorVerified),
       enforced: admin2faPolicy === 'REQUIRED',
@@ -801,7 +968,7 @@ export const getAdmin2faStatus = async (req, res, next) => {
 export const verifyAdmin2faSession = async (req, res, next) => {
   try {
     const ipAddress = getClientIp(req);
-    const { code, totpCode, backupCode } = req.body || {};
+    const { code, totpCode, emailOtp, backupCode } = req.body || {};
     const user = await prisma.user.findUnique({
       where: { id: req.user.id },
       include: { surveyorProfile: true },
@@ -814,6 +981,7 @@ export const verifyAdmin2faSession = async (req, res, next) => {
     }
     const verified = await verifyAdminSecondFactor(user, {
       totpCode: code || totpCode,
+      emailOtp,
       backupCode,
       ipAddress,
     });
@@ -831,6 +999,7 @@ export const verifyAdmin2faSession = async (req, res, next) => {
       require2faSetup: false,
       twoFactorEnabled: true,
       twoFactorVerified: true,
+      twoFactorMethod: user.twoFactorMethod || 'TOTP',
       mustChangePassword: Boolean(user.mustChangePassword),
       phone: user.phone,
       avatar: user.avatar,
@@ -869,7 +1038,13 @@ export const disableAdmin2fa = async (req, res, next) => {
   try {
     await prisma.user.update({
       where: { id: req.user.id },
-      data: { twoFactorEnabled: false, twoFactorSecret: null },
+      data: {
+        twoFactorEnabled: false,
+        twoFactorSecret: null,
+        twoFactorMethod: 'TOTP',
+        twoFactorEmailOtpHash: null,
+        twoFactorEmailOtpExpiresAt: null,
+      },
     });
     return ApiResponse.success(res, { twoFactorEnabled: false }, 'Two-factor authentication disabled.');
   } catch (error) {

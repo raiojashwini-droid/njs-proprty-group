@@ -83,10 +83,20 @@ export const postQuoteAccept = async (req, res, next) => {
         },
       });
 
-      await notifyAdmins({
-        title: `Manual Quote Review Requested — ${lead.reference}`,
-        desc: `${data.customerName} (${cleanPostcode}) requested manual review for ${lead.serviceType}.`,
-        type: 'lead',
+      await notifyAdmins('QUOTE_REQUEST', {
+        customerName: data.customerName,
+        customerEmail: data.customerEmail,
+        customerPhone: data.customerPhone,
+        serviceType: lead.serviceType,
+        propertyAddress: data.propertyAddress,
+        propertyPostcode: cleanPostcode,
+        propertyType: data.propertyType,
+        bedrooms: data.bedrooms,
+        estimatedValue: data.estimatedValue,
+        notes: data.notes,
+        source: 'Instant Quote Calculator (Manual Review)',
+        jobReference: lead.reference,
+        summary: `${data.customerName} (${cleanPostcode}) requested manual review for ${lead.serviceType}.`,
         link: '/admin/leads',
       });
 
@@ -208,12 +218,23 @@ export const postQuoteAccept = async (req, res, next) => {
       return { lead, job, quote, term, invoice };
     });
 
-    await notifyAdmins({
-      title: `Instant Quote Accepted — ${result.quote.reference}`,
-      desc: `${data.customerName} accepted £${totalAmountDec.toFixed(2)} incl. VAT for ${estimate.service} (${cleanPostcode}).`,
-      type: 'quote',
+    await notifyAdmins('QUOTE_ACCEPTED', {
+      customerName: data.customerName,
+      customerEmail: data.customerEmail,
+      customerPhone: data.customerPhone,
+      serviceType: estimate.service,
+      propertyAddress: data.propertyAddress,
+      propertyPostcode: cleanPostcode,
+      propertyType: data.propertyType,
+      bedrooms: data.bedrooms,
+      amount: `£${totalAmountDec.toFixed(2)} incl. VAT`,
+      source: 'Instant Quote Calculator',
+      jobReference: result.quote.reference,
+      summary: `${data.customerName} accepted £${totalAmountDec.toFixed(2)} incl. VAT for ${estimate.service} (${cleanPostcode}).`,
       link: '/admin/quotes',
     });
+
+    sendStage1WelcomeEmail({ lead: result.lead }).catch(() => {});
 
     return ApiResponse.created(
       res,

@@ -32,7 +32,7 @@ NJS Property Group Ltd     Company number 14367377
 
 Contact and address
 
-203 West Street, Fareham, PO16 0EN07444 918809     info@njspropertygroup.com
+The Belmont, Belmont Road, Uxbridge, UB8 1HE07444 918809     info@njspropertygroup.com
 
 Responsible professional
 
@@ -154,7 +154,7 @@ Pay NJS Property Group Ltd using the invoice or secure portal instructions. Quot
 
 OPTIONAL CANCELLATION FORM
 
-To NJS Property Group Ltd, 203 West Street, Fareham, PO16 0EN; info@njspropertygroup.com.I/We give notice that I/We cancel my/our contract for [service], ordered on [date].Client name(s) [ ]   Address [ ]   Order reference [ ]   Date [ ]Signature(s) [only if sent on paper]. Delete as appropriate. Any clear cancellation statement is sufficient; this form is optional.
+To NJS Property Group Ltd, The Belmont, Belmont Road, Uxbridge, UB8 1HE; info@njspropertygroup.com.I/We give notice that I/We cancel my/our contract for [service], ordered on [date].Client name(s) [ ]   Address [ ]   Order reference [ ]   Date [ ]Signature(s) [only if sent on paper]. Delete as appropriate. Any clear cancellation statement is sufficient; this form is optional.
 
 
 

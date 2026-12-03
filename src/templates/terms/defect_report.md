@@ -28,7 +28,7 @@ Company/Trading name
 NJS Property Group Ltd
 
 Address
-203 West Street, Fareham, PO16 0EN
+The Belmont, Belmont Road, Uxbridge, UB8 1HE
 
 Telephone
  07444918809
@@ -209,7 +209,7 @@ Customer Signature:
 Date:
 This notice can be sent to 
  NJS PROPERTY GROUP LTD
-203 West Street, Fareham, PO16 0EN
+The Belmont, Belmont Road, Uxbridge, UB8 1HE
 Email: info@njspropertygroup.com
 
 Refund Policy - No survey - No fee. We request full payment ahead of the Survey - this must be done at least 48 hours prior to guarantee the slot. If you decide to cancel, you will be refunded in full and will not be charged a cancellation fee except if you cancel on the day of the Survey and the Surveyor is onsite. In this instance, you will be charged £200 to cover the costs incurred by the Surveyor.
@@ -233,7 +233,7 @@ We ask that you put your complaint in writing to make sure that we have a full u
 Please send your written complaint to: 
 Natasha J Shergill 
 NJS PROPERTY GROUP
-203 WEST STREET, FAREHAM, PO16 0EN 
+THE BELMONT, BELMONT ROAD, UXBRIDGE, UB8 1HE 
 Tel: 
 07387607729
 Email: info@njspropertygroup.com Website: www.njspropertygroup.com

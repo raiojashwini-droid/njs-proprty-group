@@ -20,6 +20,9 @@ model User {
   tokenVersion         Int              @default(0)
   twoFactorSecret      String?
   twoFactorEnabled     Boolean          @default(false)
+  twoFactorMethod      String           @default("TOTP") @db.VarChar(16)
+  twoFactorEmailOtpHash String?         @db.VarChar(128)
+  twoFactorEmailOtpExpiresAt DateTime?
   twoFactorBackupCodes String?          @db.Text
   require2faSetup      Boolean          @default(false)
   mustChangePassword   Boolean          @default(false)

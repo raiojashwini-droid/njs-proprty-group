@@ -23,7 +23,7 @@ import { checkCoolingOffWarning } from '../services/termsContractPackService.js'
  */
 export const getSurveyJobs = async (req, res, next) => {
   try {
-    const { stage, surveyorId, search, bucket, dashboardFilter } = req.query;
+    const { stage, surveyorId, search, bucket, dashboardFilter, tab, page: rawPage, limit: rawLimit } = req.query;
     const where = {};
 
     // Automatic role-based scoping (Surveyor gets assigned jobs, Customer gets their surveys)
@@ -43,6 +43,16 @@ export const getSurveyJobs = async (req, res, next) => {
       where.invoices = { some: { status: 'PAID' } };
     } else if (stage) {
       where.stage = stage.toUpperCase();
+    } else if (tab && tab !== 'All') {
+      if (tab === 'Action Required') {
+        where.stage = { in: ['ENQUIRY', 'QUOTE_ISSUED', 'QUOTE_ACCEPTED', 'TERMS_SIGNED', 'PAID'] };
+      } else if (tab === 'Scheduled') {
+        where.stage = 'BOOKED';
+      } else if (tab === 'In Progress') {
+        where.stage = { in: ['INSPECTED', 'DRAFTING', 'QA_REVIEW'] };
+      } else if (tab === 'Completed') {
+        where.stage = 'COMPLETE';
+      }
     }
     if (search) {
       where.AND = [
@@ -51,6 +61,7 @@ export const getSurveyJobs = async (req, res, next) => {
           OR: [
             { reference: { contains: search } },
             { clientName: { contains: search } },
+            { clientEmail: { contains: search } },
             { propertyAddress: { contains: search } },
             { postcode: { contains: search } },
           ],
@@ -58,26 +69,82 @@ export const getSurveyJobs = async (req, res, next) => {
       ];
     }
 
-    const rawJobs = await prisma.job.findMany({
-      where,
-      include: {
-        surveyor: { select: { id: true, name: true, email: true, phone: true, surveyorProfile: { select: { accreditation: true } } } },
-        company: { select: { id: true, name: true, branchName: true, keyCollectionProtocol: true } },
-        quotes: true,
-        terms: true,
-        invoices: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const usePagination = rawPage !== undefined || rawLimit !== undefined;
+    const page = Math.max(1, parseInt(rawPage, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(rawLimit, 10) || 25));
 
-    const jobs =
+    const mapByRole = (rows) =>
       req.user?.role === 'CUSTOMER'
-        ? rawJobs.map(toCustomerJobDTO)
+        ? rows.map(toCustomerJobDTO)
         : req.user?.role === 'SURVEYOR'
-          ? rawJobs.map(toSurveyorJobDTO)
-          : rawJobs;
+          ? rows.map(toSurveyorJobDTO)
+          : rows;
 
-    return ApiResponse.success(res, { jobs, total: jobs.length });
+    if (!usePagination) {
+      const rawJobs = await prisma.job.findMany({
+        where,
+        include: {
+          surveyor: { select: { id: true, name: true, email: true, phone: true, surveyorProfile: { select: { accreditation: true } } } },
+          company: { select: { id: true, name: true, branchName: true, keyCollectionProtocol: true } },
+          quotes: true,
+          terms: true,
+          invoices: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const jobs = mapByRole(rawJobs);
+      return ApiResponse.success(res, { jobs, total: jobs.length });
+    }
+
+    const baseScopeWhere = {};
+    if (req.user?.role === 'SURVEYOR') baseScopeWhere.surveyorId = req.user.id;
+    else if (req.user?.role === 'CUSTOMER') baseScopeWhere.clientId = req.user.id;
+
+    const [rawJobs, filteredTotal, stageGroups] = await Promise.all([
+      prisma.job.findMany({
+        where,
+        include: {
+          surveyor: { select: { id: true, name: true, email: true, phone: true, surveyorProfile: { select: { accreditation: true } } } },
+          company: { select: { id: true, name: true, branchName: true, keyCollectionProtocol: true } },
+          quotes: true,
+          terms: true,
+          invoices: true,
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+      prisma.job.count({ where }),
+      prisma.job.groupBy({ by: ['stage'], where: baseScopeWhere, _count: { _all: true } }),
+    ]);
+
+    const stageMap = Object.fromEntries(stageGroups.map((g) => [g.stage, g._count._all]));
+    const allCount = stageGroups.reduce((acc, g) => acc + g._count._all, 0);
+    const counts = {
+      all: allCount,
+      actionRequired:
+        (stageMap.ENQUIRY || 0) +
+        (stageMap.QUOTE_ISSUED || 0) +
+        (stageMap.QUOTE_ACCEPTED || 0) +
+        (stageMap.TERMS_SIGNED || 0) +
+        (stageMap.PAID || 0),
+      scheduled: stageMap.BOOKED || 0,
+      inProgress: (stageMap.INSPECTED || 0) + (stageMap.DRAFTING || 0) + (stageMap.QA_REVIEW || 0),
+      completed: stageMap.COMPLETE || 0,
+    };
+
+    const jobs = mapByRole(rawJobs);
+    const totalPages = Math.max(1, Math.ceil(filteredTotal / limit));
+
+    return ApiResponse.success(res, {
+      jobs,
+      total: filteredTotal,
+      page,
+      limit,
+      totalPages,
+      counts,
+    });
   } catch (error) {
     next(error);
   }

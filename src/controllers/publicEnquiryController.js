@@ -119,6 +119,16 @@ export const submitPublicEnquiry = async (req, res, next) => {
 
       await notifyAdmins('QUOTE_REQUEST', {
         customerName,
+        customerEmail,
+        customerPhone,
+        serviceType: serviceName,
+        propertyAddress,
+        propertyPostcode,
+        propertyType,
+        bedrooms: approxBedrooms,
+        timescale,
+        notes: additionalNotes,
+        source: '/request-quote',
         jobReference: referenceId,
         summary: `New enquiry for ${serviceName} at ${propertyAddress || propertyPostcode || 'UK'}. Ref: ${referenceId}`,
         link: '/admin/leads/enquiries',

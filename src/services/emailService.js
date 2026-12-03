@@ -161,6 +161,7 @@ export const buildEmailHeader = (
 export const buildEmailFooter = () => `
   <div style="background: #f8fafc; padding: 18px 26px; text-align: center; font-size: 11.5px; color: #64748b; border-top: 1px solid #e2e8f0; line-height: 1.6;">
     <div style="font-weight: 700; color: #0B1F4D; margin-bottom: 4px; font-size: 12px; line-height: 1.4;">${escapeHtml(DEFAULT_COMPANY_CONFIG.legalName)} &bull; Independent Surveying Practice</div>
+    <div>${escapeHtml(DEFAULT_COMPANY_CONFIG.displayAddress)}</div>
     <div>Regulated by RICS${DEFAULT_COMPANY_CONFIG.ricsFirmNumber ? ` &bull; Firm #${escapeHtml(DEFAULT_COMPANY_CONFIG.ricsFirmNumber)}` : ''} &bull; Phone: <a href="tel:${escapeHtml(DEFAULT_COMPANY_CONFIG.telephone)}" style="color: #0B1F4D; font-weight: 700; text-decoration: none;">${escapeHtml(DEFAULT_COMPANY_CONFIG.telephoneDisplay)}</a> &bull; Email: <a href="mailto:${escapeHtml(DEFAULT_COMPANY_CONFIG.email)}" style="color: #2563EB; text-decoration: none;">${escapeHtml(DEFAULT_COMPANY_CONFIG.email)}</a></div>
     <div style="color: #94a3b8; font-size: 10.5px; margin-top: 6px;">&copy; ${new Date().getFullYear()} ${escapeHtml(DEFAULT_COMPANY_CONFIG.legalName)}. All rights reserved under UK Law.</div>
   </div>
@@ -1171,60 +1172,45 @@ export const sendReportReadyEmail = async ({
   propertyAddress,
   surveyType,
   reportPdfUrl,
+  attachments = [],
 }) => {
   const formattedClientName = capitalizeName(clientName);
+  const frontendBase = getFrontendBaseUrl();
   const downloadUrl = reportPdfUrl?.startsWith('http')
     ? reportPdfUrl
-    : `${getFrontendBaseUrl()}/customer/reports`;
-  const subject = `Your Official RICS Survey Report is Ready for Download: ${propertyAddress || jobRef} — NJS Property Group`;
+    : `${frontendBase}/customer/my-reports`;
+  const loginUrl = `${frontendBase}/login?redirect=${encodeURIComponent('/customer/my-reports')}`;
+  const trustpilotUrl = 'https://uk.trustpilot.com/review/njspropertygroup.com';
+  const subject = `Your Survey Report is Ready: ${propertyAddress || jobRef} — NJS Property Group`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP — FINAL REPORT READY', 'Quality Assured (QA) RICS Report Published')}
-      <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
-        <h2 style="color: #059669; font-size: 18px; margin-top: 0;">✓ Your Survey Report is Ready</h2>
-        <p>Dear ${escapeHtml(formattedClientName)}, we are pleased to inform you that your formal ${escapeHtml(surveyType || 'RICS Survey Report')} has completed technical Quality Assurance and is now ready for download.</p>
-        
-        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
-          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
-            <tr>
-              <td style="padding: 6px 0; color: #64748b; width: 42%;">Instruction Reference:</td>
-              <td style="padding: 6px 0; font-weight: 700; color: #0B1F4D; font-family: monospace; text-align: right;">${escapeHtml(jobRef)}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #64748b;">Target Property:</td>
-              <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(propertyAddress || 'Subject Property')}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #64748b;">Report Standard:</td>
-              <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(surveyType || 'RICS Chartered Home Survey')}</td>
-            </tr>
-            <tr>
-              <td style="padding: 6px 0; color: #64748b;">Status:</td>
-              <td style="padding: 6px 0; font-weight: 800; color: #059669; text-align: right;">QA Signed Off &bull; Official PDF</td>
-            </tr>
-          </table>
-        </div>
+      ${buildEmailHeader('NJS PROPERTY GROUP — SURVEY REPORT', escapeHtml(propertyAddress || jobRef || 'Subject Property'))}
+      <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.65;">
+        <p style="margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</p>
 
-        <p style="font-size: 13px; color: #334155;">
-          You can download your full color, high-resolution PDF report and photographic appendices directly from your customer portal:
+        <p>I trust this email finds you in good health and spirits.</p>
+
+        <p>I am glad to share with you our survey report for the subject property, which is attached for your review.</p>
+
+        <p>You can download our report by clicking here: <a href="${downloadUrl}" style="color: #2563EB; font-weight: 700; text-decoration: underline;">Download document</a></p>
+
+        <p>Alternatively, you can <a href="${loginUrl}" style="color: #2563EB; font-weight: 700; text-decoration: underline;">login</a> to download and view it.</p>
+
+        <p>If we have uploaded multiple documents, your documents will download as a zip folder.</p>
+
+        <p>
+          Windows users: Right-click on the downloaded folder and click extract. You can then open the extracted folder and view the contents.<br />
+          iOS users: Double-click on the downloaded folder and it will automatically extract.
         </p>
 
-        <div style="text-align: center; margin: 28px 0;">
-          <a href="${downloadUrl}" style="background: #059669; color: #ffffff; padding: 14px 30px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 14px; box-shadow: 0 4px 10px rgba(5, 150, 105, 0.25);">Download RICS Report (PDF) &rarr;</a>
-        </div>
+        <p>Should you have any queries or require further clarification regarding the contents of the survey report, please feel free to reach out. Your satisfaction is our priority.</p>
 
-        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px 16px; margin: 20px 0; font-size: 12.5px; color: #475569;">
-          <strong style="color: #0B1F4D; display: block; margin-bottom: 3px;">Post-Survey Consultation:</strong>
-          As part of our standard service, you are entitled to a direct post-inspection debrief with your chartered surveyor to discuss findings, defect recommendations, and next steps.
-        </div>
+        <p>Additionally, we would greatly appreciate it if you could spare a few moments to provide feedback based on your experience with us. As a token of our appreciation, we are currently offering a promotion: upon leaving a review, you will receive a &pound;10 Amazon voucher.</p>
 
-        <div style="background: #ecfdf5; border: 1px solid #a7f3d0; border-radius: 10px; padding: 14px 16px; margin: 20px 0; font-size: 12.5px; color: #065f46; text-align: center;">
-          <strong style="display: block; margin-bottom: 4px;">Share Your Experience on Trustpilot</strong>
-          As an independent RICS practice, we value your feedback. Please take 30 seconds to review your experience:
-          <div style="margin-top: 10px;">
-            <a href="https://www.trustpilot.com/review/njspropertygroup.com" style="background: #00b67a; color: #ffffff; padding: 10px 20px; border-radius: 8px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 12.5px;">Leave a Trustpilot Review &rarr;</a>
-          </div>
-        </div>
+        <p style="margin-bottom: 0;">
+          To submit your feedback swiftly, please follow the link below:<br />
+          <a href="${trustpilotUrl}" style="color: #2563EB; text-decoration: underline;">${trustpilotUrl}</a>
+        </p>
       </div>
       ${buildEmailFooter()}
     </div>
@@ -1242,6 +1228,7 @@ export const sendReportReadyEmail = async ({
         to: [to],
         subject,
         html,
+        ...(Array.isArray(attachments) && attachments.length > 0 ? { attachments } : {}),
       });
 
       // 2. Send distinct QA audit delivery alert to Admin desk

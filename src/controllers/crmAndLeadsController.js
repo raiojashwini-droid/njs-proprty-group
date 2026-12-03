@@ -21,14 +21,44 @@ import {
  */
 export const getCrmAndLeads = async (req, res, next) => {
   try {
-    const { status, source, search, dashboardFilter, needsPropertyDetails, isTestLead, lsdFlagged } = req.query;
+    const {
+      status,
+      source,
+      search,
+      tab,
+      dashboardFilter,
+      needsPropertyDetails,
+      isTestLead,
+      lsdFlagged,
+      page: rawPage,
+      limit: rawLimit,
+    } = req.query;
     const where = {};
 
     if (dashboardFilter && DASHBOARD_COUNTER_WHERE[dashboardFilter]?.entity === 'lead') {
       Object.assign(where, DASHBOARD_COUNTER_WHERE[dashboardFilter].where);
     }
     if (status) where.status = normalizeLeadStatus(status);
-    if (source) where.source = source;
+    if (tab && !status) {
+      if (tab === 'New') where.status = { in: ['NEW', 'CONTACTED'] };
+      else if (tab === 'Quoted') where.status = 'QUOTE_SENT';
+      else if (tab === 'Converted') where.status = 'CONVERTED';
+      else if (tab === 'Lost') where.status = 'LOST';
+      else if (tab === 'NeedsPropertyDetails') where.needsPropertyDetails = true;
+      else if (tab === 'TestLeads') where.isTestLead = true;
+    }
+    if (source && source !== 'All') {
+      const uiSourceToDb = {
+        Website: ['WEBSITE', 'Website'],
+        'Local Surveyors Direct': ['LSD', 'Local Surveyors Direct'],
+        'Email Inquiry': ['PHONE', 'Email Inquiry'],
+        Referral: ['REFERRAL', 'Referral'],
+        Partner: ['PARTNER_AGENCY', 'Partner'],
+        'Expert Witness form': ['EXPERT_WITNESS', 'Expert Witness form'],
+      };
+      const mappedSources = uiSourceToDb[source];
+      where.source = mappedSources ? { in: mappedSources } : source;
+    }
     if (needsPropertyDetails === 'true') where.needsPropertyDetails = true;
     if (isTestLead === 'true') where.isTestLead = true;
     else if (isTestLead === 'false') where.isTestLead = false;
@@ -51,20 +81,11 @@ export const getCrmAndLeads = async (req, res, next) => {
       ];
     }
 
-    const leads = await prisma.lead.findMany({
-      where,
-      include: {
-        company: { select: { id: true, name: true, branchName: true } },
-        callLogs: { orderBy: { callTime: 'desc' } },
-        complaints: { orderBy: { createdAt: 'desc' } },
-        quotes: true,
-        jobs: { select: { id: true, reference: true }, take: 1, orderBy: { createdAt: 'desc' } },
-        sourceData: true,
-      },
-      orderBy: { createdAt: 'desc' },
-    });
+    const usePagination = rawPage !== undefined || rawLimit !== undefined;
+    const page = Math.max(1, parseInt(rawPage, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(rawLimit, 10) || 25));
 
-    const mappedLeads = leads.map((lead) => {
+    const mapLeadRow = (lead) => {
       let fee = lead.estimatedValue;
       if (!fee && lead.quotes?.length > 0 && lead.quotes[0].totalAmount) {
         fee = lead.quotes[0].totalAmount;
@@ -73,9 +94,76 @@ export const getCrmAndLeads = async (req, res, next) => {
         ...lead,
         estimatedValue: fee ? parseFloat(fee) : null,
       };
-    });
+    };
 
-    return ApiResponse.success(res, { leads: mappedLeads, total: mappedLeads.length });
+    if (!usePagination) {
+      const leads = await prisma.lead.findMany({
+        where,
+        include: {
+          company: { select: { id: true, name: true, branchName: true } },
+          callLogs: { orderBy: { callTime: 'desc' } },
+          complaints: { orderBy: { createdAt: 'desc' } },
+          quotes: true,
+          jobs: { select: { id: true, reference: true }, take: 1, orderBy: { createdAt: 'desc' } },
+          sourceData: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const mappedLeads = leads.map(mapLeadRow);
+      return ApiResponse.success(res, { leads: mappedLeads, total: mappedLeads.length });
+    }
+
+    const [leads, filteredTotal, statusGroups, needsPropCount, testLeadCount, quotedSumAgg] =
+      await Promise.all([
+        prisma.lead.findMany({
+          where,
+          include: {
+            company: { select: { id: true, name: true, branchName: true } },
+            callLogs: { orderBy: { callTime: 'desc' } },
+            complaints: { orderBy: { createdAt: 'desc' } },
+            quotes: true,
+            jobs: { select: { id: true, reference: true }, take: 1, orderBy: { createdAt: 'desc' } },
+            sourceData: true,
+          },
+          orderBy: { createdAt: 'desc' },
+          skip: (page - 1) * limit,
+          take: limit,
+        }),
+        prisma.lead.count({ where }),
+        prisma.lead.groupBy({ by: ['status'], _count: { _all: true } }),
+        prisma.lead.count({ where: { needsPropertyDetails: true } }),
+        prisma.lead.count({ where: { isTestLead: true } }),
+        prisma.lead.aggregate({
+          where: { status: 'QUOTE_SENT' },
+          _sum: { estimatedValue: true },
+        }),
+      ]);
+
+    const statusCountMap = Object.fromEntries(statusGroups.map((g) => [g.status, g._count._all]));
+    const allCount = statusGroups.reduce((acc, g) => acc + g._count._all, 0);
+    const counts = {
+      all: allCount,
+      new: (statusCountMap.NEW || 0) + (statusCountMap.CONTACTED || 0),
+      quoted: statusCountMap.QUOTE_SENT || 0,
+      converted: statusCountMap.CONVERTED || 0,
+      lost: statusCountMap.LOST || 0,
+      needsPropertyDetails: needsPropCount,
+      testLeads: testLeadCount,
+    };
+
+    const totalPages = Math.max(1, Math.ceil(filteredTotal / limit));
+    const totalQuotedValue = Number(quotedSumAgg?._sum?.estimatedValue || 0);
+
+    return ApiResponse.success(res, {
+      leads: leads.map(mapLeadRow),
+      total: filteredTotal,
+      page,
+      limit,
+      totalPages,
+      counts,
+      totalQuotedValue,
+    });
   } catch (error) {
     next(error);
   }

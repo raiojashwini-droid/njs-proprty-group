@@ -46,7 +46,7 @@ NJS Property Group Ltd
 
 Address
 
-203 West Street, Fareham, PO16 0EN
+The Belmont, Belmont Road, Uxbridge, UB8 1HE
 
 Telephone
 

@@ -479,6 +479,7 @@ export async function getSentLog({
 
   const where = {
     ...buildDateWhere('sentAt', resolved.startDate, resolved.endDate),
+    AND: [{ OR: [{ recipientRole: null }, { recipientRole: { not: 'ADMIN' } }] }],
   };
 
   if (status) {
@@ -498,10 +499,10 @@ export async function getSentLog({
       { dedupeKey: { contains: q } },
     ];
     if (where.OR) {
-      where.AND = [{ OR: where.OR }, { OR: searchCond }];
+      where.AND = [...(where.AND || []), { OR: where.OR }, { OR: searchCond }];
       delete where.OR;
     } else {
-      where.OR = searchCond;
+      where.AND = [...(where.AND || []), { OR: searchCond }];
     }
   }
 

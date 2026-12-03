@@ -11,8 +11,12 @@ import { sendViaProvider } from '../services/emailProvider.js';
 export const listEmailLogs = async (req, res, next) => {
   try {
     const status = req.query.status ? String(req.query.status).toUpperCase() : undefined;
+    const where = {
+      ...(status ? { status } : {}),
+      OR: [{ recipientRole: null }, { recipientRole: { not: 'ADMIN' } }],
+    };
     const logs = await prisma.emailLog.findMany({
-      where: status ? { status } : {},
+      where,
       orderBy: { sentAt: 'desc' },
       take: 100,
     });

@@ -31,19 +31,76 @@ function parseCsvLine(line) {
   return out;
 }
 
+function cleanCellValue(val) {
+  if (val === undefined || val === null) return '';
+  const trimmed = String(val).trim();
+  if (!trimmed || trimmed === '-' || trimmed.toUpperCase() === 'N/A') return '';
+  return trimmed;
+}
+
 function resolveField(rowObj, aliases) {
   for (const alias of aliases || []) {
-    if (rowObj[alias] !== undefined && rowObj[alias] !== '') {
-      return String(rowObj[alias]).trim();
-    }
+    const direct = cleanCellValue(rowObj[alias]);
+    if (direct) return direct;
     const lower = alias.toLowerCase();
     for (const k of Object.keys(rowObj)) {
-      if (k.toLowerCase() === lower && rowObj[k] !== '') {
-        return String(rowObj[k]).trim();
+      if (k.toLowerCase() === lower) {
+        const matched = cleanCellValue(rowObj[k]);
+        if (matched) return matched;
       }
     }
   }
   return '';
+}
+
+function extractPostcodeFromAddress(addr) {
+  if (!addr) return '';
+  const full = String(addr).match(/\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i);
+  if (full) return full[1].toUpperCase().replace(/\s+/, ' ').trim();
+  const outward = String(addr).match(/,\s*([A-Z]{1,2}\d[A-Z\d]?)\s*$/i);
+  if (outward) return outward[1].toUpperCase().trim();
+  return '';
+}
+
+function parseCsvRowsSync(filePath) {
+  const text = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
+  const records = [];
+  let row = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (inQuotes && text[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      row.push(cur.trim());
+      cur = '';
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+      row.push(cur.trim());
+      if (row.some((c) => c !== '')) records.push(row);
+      row = [];
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  row.push(cur.trim());
+  if (row.some((c) => c !== '')) records.push(row);
+  if (records.length === 0) return [];
+  const headers = records[0];
+  return records.slice(1).map((cols) => {
+    const obj = {};
+    for (let i = 0; i < headers.length; i += 1) {
+      obj[headers[i]] = cols[i] ?? '';
+    }
+    return obj;
+  });
 }
 
 function parseMoney(val) {
@@ -106,47 +163,58 @@ export async function verifySurveyBookerImport(arg = {}) {
   const exportIdCounts = new Map();
 
   if (csvPath) {
-    if (!fs.existsSync(csvPath)) {
-      throw new Error(`CSV file not found: ${csvPath}`);
+    const rawPaths = Array.isArray(csvPath) ? csvPath : [csvPath];
+    const csvFiles = [];
+    for (const p of rawPaths) {
+      if (!fs.existsSync(p)) {
+        throw new Error(`CSV file not found: ${p}`);
+      }
+      if (fs.statSync(p).isDirectory()) {
+        const dirFiles = fs
+          .readdirSync(p)
+          .filter((f) => f.toLowerCase().endsWith('.csv'))
+          .sort()
+          .map((f) => path.join(p, f));
+        csvFiles.push(...dirFiles);
+      } else {
+        csvFiles.push(p);
+      }
     }
-    const rl = readline.createInterface({ input: fs.createReadStream(csvPath, 'utf8'), crlfDelay: Infinity });
-    let headers = null;
-    for await (const rawLine of rl) {
-      const line = rawLine.replace(/^\uFEFF/, '');
-      if (!line.trim()) continue;
-      const cols = parseCsvLine(line);
-      if (!headers) {
-        headers = cols;
-        continue;
-      }
-      const obj = {};
-      for (let i = 0; i < headers.length; i += 1) {
-        obj[headers[i]] = cols[i] ?? '';
-      }
-      const surveyId = resolveField(obj, colCfg.surveyId) || resolveField(obj, colCfg.yourId);
-      if (surveyId) {
-        exportIdCounts.set(surveyId, (exportIdCounts.get(surveyId) || 0) + 1);
-      }
-      const createdAt = parseDateSafe(resolveField(obj, colCfg.createdAt));
-      const rawStatus = resolveField(obj, colCfg.status).toLowerCase();
-      const mappedStatus = statusMap[rawStatus] || { quoteStatus: 'SENT', jobStage: 'ENQUIRY', leadStatus: 'NEW' };
 
-      exportRows.push({
-        externalRef: surveyId,
-        clientName: resolveField(obj, colCfg.clientName) || 'Imported Client',
-        clientEmail: resolveField(obj, colCfg.clientEmail).toLowerCase(),
-        clientPhone: resolveField(obj, colCfg.clientPhone),
-        propertyAddress: resolveField(obj, colCfg.propertyAddress) || 'Address pending review',
-        postcode: resolveField(obj, colCfg.postcode).toUpperCase(),
-        serviceType: resolveField(obj, colCfg.serviceType) || 'RICS Home Survey',
-        baseFee: parseMoney(resolveField(obj, colCfg.baseFee)) ?? 0,
-        totalAmount: parseMoney(resolveField(obj, colCfg.totalAmount)) ?? parseMoney(resolveField(obj, colCfg.baseFee)) ?? 0,
-        rawStatus,
-        expectedQuoteStatus: mappedStatus.quoteStatus,
-        expectedJobStage: mappedStatus.jobStage,
-        createdYmd: toYmd(createdAt),
-        createdYm: toYm(createdAt),
-      });
+    for (const file of csvFiles) {
+      for (const obj of parseCsvRowsSync(file)) {
+        const surveyId = resolveField(obj, colCfg.surveyId) || resolveField(obj, colCfg.yourId);
+        if (surveyId) {
+          exportIdCounts.set(surveyId, (exportIdCounts.get(surveyId) || 0) + 1);
+        }
+        const createdAt = parseDateSafe(resolveField(obj, colCfg.createdAt));
+        const rawStatus = resolveField(obj, colCfg.status).toLowerCase();
+        const mappedStatus = statusMap[rawStatus] || { quoteStatus: 'SENT', jobStage: 'ENQUIRY', leadStatus: 'NEW' };
+        const propertyAddress = resolveField(obj, colCfg.propertyAddress) || 'Unknown Address';
+        const postcode = (
+          resolveField(obj, colCfg.postcode) ||
+          extractPostcodeFromAddress(propertyAddress) ||
+          'UNKNOWN'
+        ).toUpperCase();
+        const rawEmail = resolveField(obj, colCfg.clientEmail).toLowerCase();
+
+        exportRows.push({
+          externalRef: surveyId,
+          clientName: resolveField(obj, colCfg.clientName) || 'Imported Client',
+          clientEmail: rawEmail || (surveyId ? `imported-${surveyId}@historical.local` : ''),
+          clientPhone: resolveField(obj, colCfg.clientPhone),
+          propertyAddress,
+          postcode,
+          serviceType: resolveField(obj, colCfg.serviceType) || 'RICS Level 2 Home Survey',
+          baseFee: parseMoney(resolveField(obj, colCfg.baseFee)) ?? 0,
+          totalAmount: parseMoney(resolveField(obj, colCfg.totalAmount)) ?? parseMoney(resolveField(obj, colCfg.baseFee)) ?? 0,
+          rawStatus,
+          expectedQuoteStatus: mappedStatus.quoteStatus,
+          expectedJobStage: mappedStatus.jobStage,
+          createdYmd: toYmd(createdAt),
+          createdYm: toYm(createdAt),
+        });
+      }
     }
   }
 

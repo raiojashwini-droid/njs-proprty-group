@@ -307,6 +307,16 @@ export const ingestNormalizedLsdLead = async (rawPayload, { ingestionChannel = '
   // 5. Notify Admin via P6 allow-list (1 email + 1 in-app notification)
   const notifResult = await notifyAdmins('QUOTE_REQUEST', {
     customerName: normalized.clientName,
+    customerEmail: normalized.clientEmail,
+    customerPhone: normalized.clientPhone,
+    serviceType: normalized.serviceType,
+    propertyAddress: normalized.propertyAddress,
+    propertyPostcode: normalized.postcode,
+    propertyType: normalized.propertyType,
+    bedrooms: normalized.bedrooms,
+    estimatedValue: normalized.estimatedValue,
+    notes: normalized.notes,
+    source: `Local Surveyors Direct (${ingestionChannel})`,
     jobReference: reference,
     summary: `New Local Surveyors Direct (${ingestionChannel}) enquiry for ${normalized.propertyAddress} (${normalized.postcode}) — ${normalized.serviceType}.`,
     link: `/admin/leads?highlight=${encodeURIComponent(reference)}`,
@@ -540,6 +550,14 @@ export const ingestLsdWebhookV02 = async (rawPayload = {}) => {
     if (shouldNotify) {
       const notifRes = await notifyAdmins('QUOTE_REQUEST', {
         customerName: clientName,
+        customerEmail: validEmail ? lead.clientEmail : null,
+        customerPhone: lead.clientPhone || null,
+        serviceType: mappedService.serviceType,
+        propertyAddress: lead.propertyAddress || null,
+        propertyPostcode: lead.postcode || postcode || null,
+        bedrooms: bedrooms || null,
+        notes: notes || null,
+        source: 'Local Surveyors Direct (Webhook)',
         jobReference: reference,
         summary: `New Local Surveyors Direct enquiry (${postcode}) — ${mappedService.serviceType}${needsReview ? ' [Needs Review]' : ''}.`,
         link: `/admin/leads?highlight=${encodeURIComponent(reference)}`,

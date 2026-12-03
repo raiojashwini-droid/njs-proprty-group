@@ -6,7 +6,9 @@ import {
   releaseQaReport,
   rejectQaReport,
   uploadReportUrl,
+  uploadAndSendReport,
 } from '../controllers/reportsAndAnalyticsController.js';
+import { uploadReport } from '../middlewares/uploadMiddleware.js';
 import {
   getCrmSummary,
   exportCrmReportCsv,
@@ -43,6 +45,7 @@ router.patch('/:id/qa-approve', approveQaReport);
 router.post('/:id/release', releaseQaReport);
 router.patch('/:id/qa-reject', rejectQaReport);
 router.post('/:id/upload', uploadReportUrl);
+router.post('/:id/upload-and-send', uploadReport.single('file'), uploadAndSendReport);
 
 export default router;
 

@@ -50,7 +50,7 @@ NJS Property Group Ltd
 
 Address
 
-203 West Street, Fareham, PO16 0EN
+The Belmont, Belmont Road, Uxbridge, UB8 1HE
 
 Telephone
 
@@ -328,11 +328,11 @@ N J SHERGILL (ASSOCRICS, MRPSA, MCIOB, LLB Hons)
 Managing Director
 NJS PROPERTY GROUP LTD 
 
-203 WEST STREET
+THE BELMONT, BELMONT ROAD
 
 FAREHAM 
 
-PO16 0EN
+UXBRIDGE, UB8 1HE
 
 [[d|1|p:1]]
 

@@ -1,5 +1,0 @@
-{
-  "watch": ["src", "prisma"],
-  "ignore": ["uploads/*", "uploads/**/*", "logs/*", "logs/**/*", "docs/*", "docs/**/*", "storage/*", "storage/**/*", "tests/*", "*.test.js"],
-  "ext": "js,json,prisma"
-}

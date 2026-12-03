@@ -2,6 +2,12 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '../config/db.js';
 
 const SERVICE_ALIASES = {
+  'level-2-with-valuation': 'RICS Level 2 Home Survey (with Valuation)',
+  'level 2 with valuation': 'RICS Level 2 Home Survey (with Valuation)',
+  'level 2 home survey (with valuation)': 'RICS Level 2 Home Survey (with Valuation)',
+  'level-3-with-valuation': 'RICS Level 3 Building Survey (with Valuation)',
+  'level 3 with valuation': 'RICS Level 3 Building Survey (with Valuation)',
+  'level 3 building survey (with valuation)': 'RICS Level 3 Building Survey (with Valuation)',
   'level-2': 'RICS Level 2 Home Survey',
   'level 2': 'RICS Level 2 Home Survey',
   'homebuyer': 'RICS Level 2 Home Survey',
@@ -10,8 +16,11 @@ const SERVICE_ALIASES = {
   'building survey': 'RICS Level 3 Building Survey',
   'valuation': 'Residential Property Valuation',
   'red book': 'Residential Property Valuation',
-  'damp': 'Specialist Damp & Defect Survey',
+  'damp': 'Damp Survey',
+  'defect': 'Defect Inspection',
   'snagging': 'New Build Snagging Report',
+  'expert-witness': 'Expert Witness (CPR Part 35)',
+  'expert witness': 'Expert Witness (CPR Part 35)',
 };
 
 export function normalizeServiceName(raw = '') {
