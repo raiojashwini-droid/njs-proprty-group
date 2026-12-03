@@ -18,6 +18,17 @@ import {
 } from '../utils/jobStages.js';
 import { checkCoolingOffWarning } from '../services/termsContractPackService.js';
 
+const REAL_JOB_STAGES = [
+  'QUOTE_ACCEPTED',
+  'TERMS_SIGNED',
+  'PAID',
+  'BOOKED',
+  'INSPECTED',
+  'DRAFTING',
+  'QA_REVIEW',
+  'COMPLETE',
+];
+
 /**
  * Superadmin Menu 6: Survey Jobs (6-Stage Pipeline & Key Logistics)
  */
@@ -45,7 +56,7 @@ export const getSurveyJobs = async (req, res, next) => {
       where.stage = stage.toUpperCase();
     } else if (tab && tab !== 'All') {
       if (tab === 'Action Required') {
-        where.stage = { in: ['ENQUIRY', 'QUOTE_ISSUED', 'QUOTE_ACCEPTED', 'TERMS_SIGNED', 'PAID'] };
+        where.stage = { in: ['QUOTE_ACCEPTED', 'TERMS_SIGNED', 'PAID'] };
       } else if (tab === 'Scheduled') {
         where.stage = 'BOOKED';
       } else if (tab === 'In Progress') {
@@ -53,6 +64,8 @@ export const getSurveyJobs = async (req, res, next) => {
       } else if (tab === 'Completed') {
         where.stage = 'COMPLETE';
       }
+    } else {
+      where.stage = { in: REAL_JOB_STAGES };
     }
     if (search) {
       where.AND = [
@@ -97,7 +110,7 @@ export const getSurveyJobs = async (req, res, next) => {
       return ApiResponse.success(res, { jobs, total: jobs.length });
     }
 
-    const baseScopeWhere = {};
+    const baseScopeWhere = { stage: { in: REAL_JOB_STAGES } };
     if (req.user?.role === 'SURVEYOR') baseScopeWhere.surveyorId = req.user.id;
     else if (req.user?.role === 'CUSTOMER') baseScopeWhere.clientId = req.user.id;
 
@@ -124,8 +137,6 @@ export const getSurveyJobs = async (req, res, next) => {
     const counts = {
       all: allCount,
       actionRequired:
-        (stageMap.ENQUIRY || 0) +
-        (stageMap.QUOTE_ISSUED || 0) +
         (stageMap.QUOTE_ACCEPTED || 0) +
         (stageMap.TERMS_SIGNED || 0) +
         (stageMap.PAID || 0),

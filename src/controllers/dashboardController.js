@@ -124,7 +124,7 @@ export const getDashboardSummary = async (req, res, next) => {
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-confirm'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['reports-to-submit'].where }),
       prisma.quote.count({ where: { deletedAt: null } }),
-      prisma.job.count({ where: { cancelled: false } }),
+      prisma.job.count({ where: { cancelled: false, stage: { notIn: ['ENQUIRY', 'QUOTE_ISSUED'] } } }),
       prisma.contact.count(),
       prisma.property.count(),
       prisma.company.count({ where: { status: 'ACTIVE' } }),
