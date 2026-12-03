@@ -314,7 +314,7 @@ export const listStageAttachments = async (req, res, next) => {
         files,
         hasAttachments: files.length > 0,
         warning:
-          files.length === 0
+          !cat.noAutoAttachment && files.length === 0
             ? 'Welcome emails for this survey type will be sent without attachments'
             : null,
       };
