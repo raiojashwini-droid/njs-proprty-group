@@ -555,6 +555,8 @@ export async function getSentLog({
       status: displayStatus,
       rawStatus: r.status,
       subject: r.subject || '',
+      htmlBody: r.htmlBody || null,
+      errorMessage: r.errorMessage || null,
     };
   });
 
