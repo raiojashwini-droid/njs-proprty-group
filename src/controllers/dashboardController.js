@@ -102,8 +102,17 @@ export const getRecentActivity = async (req, res, next) => {
  * GET /api/v1/dashboard/summary
  * Returns the 6 canonical SurveyBooker-style counters + 5 tile counts + lastUpdated timestamp.
  */
+let dashboardSummaryCache = { data: null, ts: 0 };
+const DASHBOARD_SUMMARY_TTL_MS = 15000;
+
 export const getDashboardSummary = async (req, res, next) => {
   try {
+    const bypassCache = String(req.query?.refresh) === 'true' || req.query?.refresh === '1';
+    const now = Date.now();
+    if (!bypassCache && dashboardSummaryCache.data && now - dashboardSummaryCache.ts < DASHBOARD_SUMMARY_TTL_MS) {
+      return ApiResponse.success(res, dashboardSummaryCache.data);
+    }
+
     const [
       quotesToSubmit,
       termsToSend,
@@ -128,7 +137,7 @@ export const getDashboardSummary = async (req, res, next) => {
       prisma.company.count({ where: { status: 'ACTIVE' } }),
     ]);
 
-    return ApiResponse.success(res, {
+    const summaryPayload = {
       lastUpdated: new Date().toISOString(),
       counters: [
         {
@@ -174,7 +183,10 @@ export const getDashboardSummary = async (req, res, next) => {
         { id: 'properties', label: 'Properties', count: propertiesCount, route: '/admin/properties' },
         { id: 'companies', label: 'Companies', count: companiesCount, route: '/admin/companies' },
       ],
-    });
+    };
+
+    dashboardSummaryCache = { data: summaryPayload, ts: Date.now() };
+    return ApiResponse.success(res, summaryPayload);
   } catch (error) {
     return next(error);
   }
