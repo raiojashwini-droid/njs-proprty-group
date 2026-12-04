@@ -7,6 +7,7 @@ import {
   getCompanyEmailSettings,
 } from '../services/emailAutomationService.js';
 import { sendViaProvider } from '../services/emailProvider.js';
+import { loadServiceAttachmentsAsync } from '../services/twoStageEmailService.js';
 
 export const listEmailLogs = async (req, res, next) => {
   try {
@@ -44,11 +45,34 @@ export const resendEmailLog = async (req, res, next) => {
       throw ApiError.badRequest('No stored HTML body available to resend');
     }
 
+    let attachments = [];
+    const tplUpper = String(existing.templateKey || '').toUpperCase();
+    if (tplUpper.includes('WELCOME')) {
+      let serviceHint = existing.subject || '';
+      if (existing.leadId) {
+        const lead = await prisma.lead.findUnique({
+          where: { id: existing.leadId },
+          select: { serviceType: true },
+        }).catch(() => null);
+        if (lead?.serviceType) serviceHint = lead.serviceType;
+      } else if (existing.jobId) {
+        const job = await prisma.job.findUnique({
+          where: { id: existing.jobId },
+          select: { serviceType: true },
+        }).catch(() => null);
+        if (job?.serviceType) serviceHint = job.serviceType;
+      }
+      if (serviceHint) {
+        attachments = await loadServiceAttachmentsAsync(serviceHint).catch(() => []);
+      }
+    }
+
     const resSend = await sendViaProvider({
       from,
       to: [existing.recipientEmail],
       subject,
       html,
+      ...(attachments.length > 0 ? { attachments } : {}),
     }).catch((e) => ({ success: false, messageId: null, error: e.message }));
 
     const updated = await prisma.emailLog.update({
