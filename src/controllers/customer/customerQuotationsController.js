@@ -142,7 +142,9 @@ export const acceptCustomerQuotation = async (req, res, next) => {
     const userId = req.user?.id;
     const userName = req.user?.name || 'Valued Client';
 
-    // 1. Strict lookup by exact database id OR exact reference only (no fuzzy/prefix-stripping)
+    const isVerifiedCustomer = req.user?.status === 'ACTIVE' && Boolean(userEmail);
+
+    // 1. Strict lookup by exact database id OR exact reference first
     let quote = null;
     if (/^\d+$/.test(rawId)) {
       quote = await prisma.quote.findUnique({
@@ -157,9 +159,38 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       });
     }
 
+    // Safe fallback for synthetic QUO-NJS-* / QUO-JOB-* references scoped strictly to owner
+    if (!quote && /^QUO-/i.test(rawId)) {
+      const strippedRef = rawId.replace(/^QUO-/i, '').trim();
+      if (strippedRef) {
+        const ownershipFilter = [];
+        if (userId) ownershipFilter.push({ job: { clientId: userId } });
+        if (isVerifiedCustomer && userEmail) ownershipFilter.push({ lead: { clientEmail: userEmail } });
+        if (req.user?.role === 'ADMIN') ownershipFilter.push({ id: { gt: 0 } });
+
+        if (ownershipFilter.length > 0) {
+          quote = await prisma.quote.findFirst({
+            where: {
+              deletedAt: null,
+              AND: [
+                {
+                  OR: [
+                    { job: { reference: strippedRef } },
+                    { lead: { reference: strippedRef } },
+                  ],
+                },
+                { OR: ownershipFilter },
+              ],
+            },
+            include: { job: true, lead: true },
+            orderBy: { createdAt: 'desc' },
+          });
+        }
+      }
+    }
+
     // 2. Ownership check: strict clientId match (or verified ACTIVE email on unlinked lead)
     // Another customer's quote returns the exact same 404 as a nonexistent quote.
-    const isVerifiedCustomer = req.user?.status === 'ACTIVE' && Boolean(userEmail);
     const isOwner = Boolean(
       quote &&
         !quote.deletedAt &&
