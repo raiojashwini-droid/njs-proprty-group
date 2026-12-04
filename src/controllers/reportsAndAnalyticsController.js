@@ -240,17 +240,32 @@ export const approveQaReport = async (req, res, next) => {
       }
     } else {
       // Fallback for legacy Document without ReportVersion row
-      const latestReportDoc = await prisma.document.findFirst({
+      let latestReportDoc = await prisma.document.findFirst({
         where: {
           jobId: existing.id,
           type: { in: ['REPORT_FINAL', 'REPORT_DRAFT'] },
         },
         orderBy: [{ version: 'desc' }, { createdAt: 'desc' }],
       });
+      if (!latestReportDoc && existing.reportPdfUrl) {
+        const docMatch = String(existing.reportPdfUrl).match(/\/documents\/(\d+)\/download/);
+        if (docMatch?.[1]) {
+          const urlDocId = parseInt(docMatch[1], 10);
+          if (!Number.isNaN(urlDocId)) {
+            latestReportDoc = await prisma.document.findFirst({
+              where: {
+                id: urlDocId,
+                OR: [{ jobId: existing.id }, { jobId: null }],
+              },
+            });
+          }
+        }
+      }
       if (latestReportDoc) {
         await prisma.document.update({
           where: { id: latestReportDoc.id },
           data: {
+            jobId: existing.id,
             type: 'REPORT_FINAL',
             visibleToCustomer: true,
           },
@@ -423,7 +438,7 @@ export const uploadAndSendReport = async (req, res, next) => {
       });
       if (latestDoc) {
         docRecord = latestDoc;
-        if (!latestDoc.visibleToCustomer) {
+        if (!latestDoc.visibleToCustomer || latestDoc.type !== 'REPORT_FINAL') {
           await prisma.document.update({
             where: { id: latestDoc.id },
             data: { visibleToCustomer: true, type: 'REPORT_FINAL' },

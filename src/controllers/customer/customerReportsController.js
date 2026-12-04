@@ -14,9 +14,20 @@ import {
  */
 export const getCustomerReports = async (req, res, next) => {
   try {
+    const userEmail = (req.user?.email || '').toLowerCase().trim();
+    const ownerFilter =
+      req.user?.status === 'ACTIVE' && userEmail
+        ? {
+            OR: [
+              { clientId: Number(req.user.id) },
+              { clientId: null, clientEmail: userEmail },
+            ],
+          }
+        : getCustomerOwnerFilter(req.user);
+
     const rawReports = await prisma.job.findMany({
       where: {
-        ...getCustomerOwnerFilter(req.user),
+        ...ownerFilter,
         stage: 'COMPLETE',
         qaApprovedAt: { not: null },
         OR: [

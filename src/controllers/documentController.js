@@ -76,7 +76,14 @@ export const canUserDownloadDocument = (user, doc) => {
       }
       return false;
     }
-    if (!doc.job || doc.job.clientId !== user.id) return false;
+    const isJobOwner =
+      doc.job &&
+      (doc.job.clientId === user.id ||
+        (doc.job.clientId === null &&
+          user.status === 'ACTIVE' &&
+          user.email &&
+          doc.job.clientEmail?.toLowerCase().trim() === user.email.toLowerCase().trim()));
+    if (!isJobOwner) return false;
     if (doc.type === 'REPORT_DRAFT') return false;
     if (doc.type === 'REPORT_FINAL') {
       return Boolean(doc.job.qaApprovedAt && doc.job.stage === 'COMPLETE');
@@ -106,6 +113,7 @@ export const downloadDocument = async (req, res, next) => {
           select: {
             id: true,
             clientId: true,
+            clientEmail: true,
             surveyorId: true,
             stage: true,
             qaApprovedAt: true,
