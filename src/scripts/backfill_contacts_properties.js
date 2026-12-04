@@ -61,10 +61,18 @@ export async function runContactsPropertiesBackfill({ dryRun = true } = {}) {
             },
           });
         } else {
-          contact = { id: -1, email: emailKey };
+          contact = { id: -1, email: emailKey, phone: job.clientPhone || null };
         }
         contactByEmail.set(emailKey, contact);
         contactsCreated += 1;
+      } else if (!contact.phone && job.clientPhone) {
+        if (!dryRun && contact.id > 0) {
+          await prisma.contact.update({
+            where: { id: contact.id },
+            data: { phone: job.clientPhone },
+          });
+        }
+        contact.phone = job.clientPhone;
       }
       contactId = contact.id;
     }

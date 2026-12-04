@@ -13,6 +13,7 @@ import {
 import { ensureCustomerUser, generateActivationToken } from '../services/customerUserService.js';
 import { notifyAdmins } from '../services/adminNotificationService.js';
 import { transitionJobStage } from '../utils/jobTransitions.js';
+import { formatClientPartyLabel } from '../utils/clientParty.js';
 
 /**
  * Superadmin Menu 8: Quotations & Payments (UK 20% VAT, Invoicing & BACS)
@@ -141,7 +142,32 @@ export const previewQuoteEmail = async (req, res, next) => {
       propertyAddress,
       isLsdSource = false,
       lsdEstimate = null,
+      clientType,
+      clientCompanyName,
+      additionalClients,
     } = req.body || {};
+
+    let resolvedClientType = clientType;
+    let resolvedCompanyName = clientCompanyName;
+    let resolvedAdditionalClients = additionalClients;
+    if (!resolvedClientType && (leadId || jobId)) {
+      const parsedL = leadId && /^\d+$/.test(String(leadId)) ? parseInt(leadId, 10) : null;
+      const parsedJ = jobId && /^\d+$/.test(String(jobId)) ? parseInt(jobId, 10) : null;
+      const [dbLead, dbJob] = await Promise.all([
+        parsedL ? prisma.lead.findUnique({ where: { id: parsedL }, select: { clientType: true, clientCompanyName: true, additionalClients: true } }) : null,
+        parsedJ ? prisma.job.findUnique({ where: { id: parsedJ }, select: { clientType: true, clientCompanyName: true, additionalClients: true } }) : null,
+      ]);
+      resolvedClientType = dbJob?.clientType || dbLead?.clientType || 'INDIVIDUAL';
+      resolvedCompanyName = dbJob?.clientCompanyName || dbLead?.clientCompanyName || '';
+      resolvedAdditionalClients = dbJob?.additionalClients || dbLead?.additionalClients || [];
+    }
+
+    const previewPartyName = formatClientPartyLabel({
+      clientName: clientName || 'Valued Client',
+      clientType: resolvedClientType || 'INDIVIDUAL',
+      clientCompanyName: resolvedCompanyName || '',
+      additionalClients: resolvedAdditionalClients || [],
+    });
 
     const company = await getCompanyConfig();
     const parsedBaseFee = Math.max(0, parseFloat(baseFee) || 0);
@@ -155,7 +181,7 @@ export const previewQuoteEmail = async (req, res, next) => {
     const quoteLink = `${frontendBase}/customer/my-quotations?leadId=${leadId || ''}&jobId=${jobId || ''}`;
 
     const rendered = await renderStage2QuoteEmail({
-      clientName: clientName || 'Valued Client',
+      clientName: previewPartyName,
       propertyAddress: propertyAddress || 'Subject Property',
       serviceType: surveyType || 'RICS Level 2 Home Survey',
       quoteLink,

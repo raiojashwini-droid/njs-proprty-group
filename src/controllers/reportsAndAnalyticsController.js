@@ -12,6 +12,7 @@ import {
 } from '../utils/fileStorage.js';
 import { getAnalyticsSummary } from '../services/analyticsService.js';
 import { scheduleReviewInvitation } from '../services/trustpilotService.js';
+import { logActivity } from '../services/activityService.js';
 
 async function resolveReportPdfAttachment(job, docOverride = null) {
   try {
@@ -294,6 +295,16 @@ export const approveQaReport = async (req, res, next) => {
       },
     });
 
+    await logActivity({
+      jobId: job.id,
+      leadId: job.leadId,
+      actorType: 'ADMIN',
+      actorId: req.user.id,
+      type: 'REPORT_ISSUED',
+      title: 'Report Issued & Completed',
+      summary: `RICS Report approved by ${req.user.name} and issued to client.`,
+    }).catch((err) => console.error('[approveQaReport logActivity] error:', err.message));
+
     // Dispatch Official Final Report Ready Email to Customer & CC Admin
     let emailSent = false;
     let emailError = null;
@@ -308,6 +319,8 @@ export const approveQaReport = async (req, res, next) => {
           surveyType: job.serviceType || 'RICS Level 2 Home Survey',
           reportPdfUrl: job.reportPdfUrl,
           attachments: pdfAttachments,
+          jobId: job.id,
+          leadId: job.leadId,
         });
         emailSent = Boolean(emailRes?.success);
         emailError = emailRes?.error || null;
@@ -512,6 +525,16 @@ export const uploadAndSendReport = async (req, res, next) => {
       },
     });
 
+    await logActivity({
+      jobId: job.id,
+      leadId: job.leadId,
+      actorType: 'ADMIN',
+      actorId: req.user.id,
+      type: 'REPORT_ISSUED',
+      title: 'Report Issued & Completed',
+      summary: `Report PDF uploaded and emailed to ${job.clientEmail || 'client'} by ${req.user.name}.`,
+    }).catch((err) => console.error('[uploadAndSendReport logActivity] error:', err.message));
+
     const pdfAttachments = await resolveReportPdfAttachment(job, docRecord);
     let emailSent = false;
     let emailError = null;
@@ -526,6 +549,8 @@ export const uploadAndSendReport = async (req, res, next) => {
           surveyType: job.serviceType || 'RICS Level 2 Home Survey',
           reportPdfUrl: job.reportPdfUrl,
           attachments: pdfAttachments,
+          jobId: job.id,
+          leadId: job.leadId,
         });
         emailSent = Boolean(emailRes?.success);
         emailError = emailRes?.error || null;

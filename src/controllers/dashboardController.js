@@ -103,7 +103,7 @@ export const getRecentActivity = async (req, res, next) => {
  * Returns the 6 canonical SurveyBooker-style counters + 5 tile counts + lastUpdated timestamp.
  */
 let dashboardSummaryCache = { data: null, ts: 0 };
-const DASHBOARD_SUMMARY_TTL_MS = 15000;
+const DASHBOARD_SUMMARY_TTL_MS = 45000;
 
 export const getDashboardSummary = async (req, res, next) => {
   try {

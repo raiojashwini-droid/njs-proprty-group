@@ -8,6 +8,7 @@ import { sendStage1WelcomeEmail } from '../services/twoStageEmailService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
 import { normalizeLeadStatus } from '../utils/jobStages.js';
 import { DASHBOARD_COUNTER_WHERE } from '../utils/dashboardDefinitions.js';
+import { formatClientPartyLabel, sanitizeAdditionalClients } from '../utils/clientParty.js';
 import { generateLeadReference, generateInvoiceNumber, generateTermReference } from '../utils/references.js';
 import {
   parseLsdEmailText,
@@ -842,6 +843,7 @@ export const getClientFile = async (req, res, next) => {
         where: { deletedAt: null },
         orderBy: { createdAt: 'desc' },
       },
+      sourceData: true,
     };
     const jobInclude = {
       surveyor: { select: { id: true, name: true } },
@@ -1064,6 +1066,16 @@ export const getClientFile = async (req, res, next) => {
         address: resolvedAddress,
         postcode: resolvedPostcode,
         status: user?.status || null,
+        clientType: primaryJob?.clientType || primaryLead?.clientType || 'INDIVIDUAL',
+        clientCompanyName: primaryJob?.clientCompanyName || primaryLead?.clientCompanyName || '',
+        clientCompanyNumber: primaryJob?.clientCompanyNumber || primaryLead?.clientCompanyNumber || '',
+        clientCompanyAddress: primaryJob?.clientCompanyAddress || primaryLead?.clientCompanyAddress || '',
+        additionalClients: sanitizeAdditionalClients(primaryJob?.additionalClients || primaryLead?.additionalClients || []),
+        source: primaryLead?.source || leads[0]?.source || null,
+        lsdFee: primaryLead?.lsdFee != null
+          ? Number(primaryLead.lsdFee)
+          : (leads.find((l) => l.lsdFee != null)?.lsdFee != null ? Number(leads.find((l) => l.lsdFee != null).lsdFee) : null),
+        lsdEstimate: primaryLead?.sourceData?.lsdEstimate ?? primaryLead?.sourceData?.lsdEstimate2 ?? null,
       },
       leads,
       jobs,
@@ -1075,6 +1087,285 @@ export const getClientFile = async (req, res, next) => {
       activityTimeline: rawActivityEvents,
       documents: jobs.flatMap((j) => j.documents || []),
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+async function resolveClientTargets({ email, leadId, jobId, contactId }) {
+  const cleanEmail = email ? String(email).trim().toLowerCase() : '';
+  const parsedLeadId = leadId ? parseInt(leadId, 10) : null;
+  const parsedJobId = jobId ? parseInt(jobId, 10) : null;
+  const parsedContactId = contactId ? parseInt(contactId, 10) : null;
+
+  const leadOr = [];
+  if (parsedLeadId && !Number.isNaN(parsedLeadId)) leadOr.push({ id: parsedLeadId });
+  if (cleanEmail) leadOr.push({ clientEmail: cleanEmail });
+
+  const jobOr = [];
+  if (parsedJobId && !Number.isNaN(parsedJobId)) jobOr.push({ id: parsedJobId });
+  if (parsedLeadId && !Number.isNaN(parsedLeadId)) jobOr.push({ leadId: parsedLeadId });
+  if (cleanEmail) jobOr.push({ clientEmail: cleanEmail });
+
+  const [leads, jobs] = await Promise.all([
+    leadOr.length ? prisma.lead.findMany({ where: { OR: leadOr }, select: { id: true, clientEmail: true } }) : Promise.resolve([]),
+    jobOr.length ? prisma.job.findMany({ where: { OR: jobOr }, select: { id: true, clientEmail: true, contactId: true } }) : Promise.resolve([]),
+  ]);
+
+  const leadIds = [...new Set(leads.map((l) => l.id))];
+  const jobIds = [...new Set(jobs.map((j) => j.id))];
+  const contactIds = [...new Set([
+    ...(parsedContactId && !Number.isNaN(parsedContactId) ? [parsedContactId] : []),
+    ...jobs.map((j) => j.contactId).filter(Boolean),
+  ])];
+
+  return { cleanEmail, leadIds, jobIds, contactIds };
+}
+
+/**
+ * POST /api/v1/crm-and-leads/client-file/archive
+ * Admin-only: archive a client/duplicate lead/test account (marks leads Lost+historical and cancels active jobs).
+ */
+export const archiveClientRecord = async (req, res, next) => {
+  try {
+    const { email, leadId, jobId, contactId } = req.body || {};
+    if (!email && !leadId && !jobId && !contactId) {
+      throw ApiError.badRequest('Provide email, leadId, jobId, or contactId to archive.');
+    }
+
+    const { cleanEmail, leadIds, jobIds } = await resolveClientTargets({ email, leadId, jobId, contactId });
+    if (leadIds.length === 0 && jobIds.length === 0) {
+      throw ApiError.notFound('No matching client leads or jobs found to archive.');
+    }
+
+    await prisma.$transaction([
+      ...(leadIds.length
+        ? [prisma.lead.updateMany({ where: { id: { in: leadIds } }, data: { status: 'LOST', isHistorical: true } })]
+        : []),
+      ...(jobIds.length
+        ? [prisma.job.updateMany({ where: { id: { in: jobIds } }, data: { cancelled: true, isHistorical: true } })]
+        : []),
+    ]);
+
+    await logActivity({
+      jobId: jobIds[0] || null,
+      leadId: leadIds[0] || null,
+      actorType: 'ADMIN',
+      actorId: req.user?.id || null,
+      type: 'CLIENT_ARCHIVED',
+      title: 'Client Archived',
+      summary: `Client record (${cleanEmail || `Lead #${leadIds[0] || jobIds[0]}`}) archived by ${req.user?.name || req.user?.email || 'Admin'}.`,
+    }).catch(() => {});
+
+    return ApiResponse.success(
+      res,
+      { archivedLeads: leadIds.length, archivedJobs: jobIds.length },
+      'Client record archived successfully.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /api/v1/crm-and-leads/client-file/delete
+ * Admin-only: permanently delete a client/duplicate lead/test account after explicit DELETE confirmation.
+ */
+export const deleteClientRecord = async (req, res, next) => {
+  try {
+    const { email, leadId, jobId, contactId, confirmText } = req.body || {};
+    if (String(confirmText || '').trim().toUpperCase() !== 'DELETE') {
+      throw ApiError.badRequest('Confirmation required: send confirmText="DELETE" to permanently delete.');
+    }
+    if (!email && !leadId && !jobId && !contactId) {
+      throw ApiError.badRequest('Provide email, leadId, jobId, or contactId to delete.');
+    }
+
+    const { cleanEmail, leadIds, jobIds, contactIds } = await resolveClientTargets({ email, leadId, jobId, contactId });
+    if (leadIds.length === 0 && jobIds.length === 0 && contactIds.length === 0 && !cleanEmail) {
+      throw ApiError.notFound('No matching client records found to delete.');
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (jobIds.length) {
+        await tx.activityEvent.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.emailLog.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.callLog.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.complaintLog.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.appointment.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.term.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.invoice.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.quote.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.message.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.auditLog.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.document.deleteMany({ where: { jobId: { in: jobIds } } });
+        await tx.job.deleteMany({ where: { id: { in: jobIds } } });
+      }
+      if (leadIds.length) {
+        await tx.activityEvent.deleteMany({ where: { leadId: { in: leadIds } } });
+        await tx.emailLog.deleteMany({ where: { leadId: { in: leadIds } } });
+        await tx.callLog.deleteMany({ where: { leadId: { in: leadIds } } });
+        await tx.complaintLog.deleteMany({ where: { leadId: { in: leadIds } } });
+        await tx.quote.deleteMany({ where: { leadId: { in: leadIds } } });
+        await tx.lead.deleteMany({ where: { id: { in: leadIds } } });
+      }
+      if (contactIds.length || cleanEmail) {
+        await tx.contact.deleteMany({
+          where: {
+            OR: [
+              ...(contactIds.length ? [{ id: { in: contactIds } }] : []),
+              ...(cleanEmail ? [{ email: cleanEmail }] : []),
+            ],
+          },
+        });
+      }
+      if (cleanEmail) {
+        await tx.user.deleteMany({ where: { email: cleanEmail, role: 'CUSTOMER' } });
+      }
+    });
+
+    return ApiResponse.success(
+      res,
+      { deletedLeads: leadIds.length, deletedJobs: jobIds.length },
+      'Client record permanently deleted.'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * PATCH /api/v1/crm-and-leads/client-file/details
+ * Admin-only: amend client name, phone, email, and property address across Lead, Job, Contact, and Customer User.
+ */
+export const updateClientDetails = async (req, res, next) => {
+  try {
+    const {
+      email,
+      newEmail,
+      name,
+      phone,
+      propertyAddress,
+      postcode,
+      clientType,
+      clientCompanyName,
+      clientCompanyNumber,
+      clientCompanyAddress,
+      additionalClients,
+      leadId,
+      jobId,
+      contactId,
+    } = req.body || {};
+
+    if (!email && !leadId && !jobId && !contactId) {
+      throw ApiError.badRequest('Provide email, leadId, jobId, or contactId to update.');
+    }
+
+    const trimmedName = name !== undefined ? String(name).trim() : undefined;
+    const trimmedPhone = phone !== undefined ? String(phone).trim() : undefined;
+    const trimmedAddress = propertyAddress !== undefined ? String(propertyAddress).trim() : undefined;
+    const trimmedPostcode = postcode !== undefined ? String(postcode).trim().toUpperCase() : undefined;
+    const trimmedNewEmail = newEmail !== undefined ? String(newEmail).trim().toLowerCase() : undefined;
+
+    if (trimmedName !== undefined && !trimmedName) {
+      throw ApiError.badRequest('Client name cannot be empty.');
+    }
+    if (trimmedNewEmail !== undefined && trimmedNewEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedNewEmail)) {
+      throw ApiError.badRequest('Please provide a valid email address.');
+    }
+
+    const { cleanEmail, leadIds, jobIds, contactIds } = await resolveClientTargets({ email, leadId, jobId, contactId });
+    const effectiveEmail = cleanEmail || '';
+
+    const leadUpdate = {};
+    if (trimmedName !== undefined) leadUpdate.clientName = trimmedName;
+    if (trimmedPhone !== undefined) leadUpdate.clientPhone = trimmedPhone || null;
+    if (trimmedNewEmail !== undefined && trimmedNewEmail) leadUpdate.clientEmail = trimmedNewEmail;
+    if (trimmedAddress !== undefined) leadUpdate.propertyAddress = trimmedAddress;
+    if (trimmedPostcode !== undefined) leadUpdate.postcode = trimmedPostcode || 'N/A';
+    if (clientType !== undefined) leadUpdate.clientType = String(clientType).toUpperCase() === 'COMPANY' ? 'COMPANY' : 'INDIVIDUAL';
+    if (clientCompanyName !== undefined) leadUpdate.clientCompanyName = String(clientCompanyName).trim() || null;
+    if (clientCompanyNumber !== undefined) leadUpdate.clientCompanyNumber = String(clientCompanyNumber).trim() || null;
+    if (clientCompanyAddress !== undefined) leadUpdate.clientCompanyAddress = String(clientCompanyAddress).trim() || null;
+    if (additionalClients !== undefined) leadUpdate.additionalClients = sanitizeAdditionalClients(additionalClients);
+
+    const jobUpdate = {};
+    if (trimmedName !== undefined) jobUpdate.clientName = trimmedName;
+    if (trimmedPhone !== undefined) jobUpdate.clientPhone = trimmedPhone || null;
+    if (trimmedNewEmail !== undefined && trimmedNewEmail) jobUpdate.clientEmail = trimmedNewEmail;
+    if (trimmedAddress !== undefined) jobUpdate.propertyAddress = trimmedAddress;
+    if (trimmedPostcode !== undefined) jobUpdate.postcode = trimmedPostcode || 'N/A';
+    if (clientType !== undefined) jobUpdate.clientType = String(clientType).toUpperCase() === 'COMPANY' ? 'COMPANY' : 'INDIVIDUAL';
+    if (clientCompanyName !== undefined) jobUpdate.clientCompanyName = String(clientCompanyName).trim() || null;
+    if (clientCompanyNumber !== undefined) jobUpdate.clientCompanyNumber = String(clientCompanyNumber).trim() || null;
+    if (clientCompanyAddress !== undefined) jobUpdate.clientCompanyAddress = String(clientCompanyAddress).trim() || null;
+    if (additionalClients !== undefined) jobUpdate.additionalClients = sanitizeAdditionalClients(additionalClients);
+
+    const contactUpdate = {};
+    if (trimmedName !== undefined) contactUpdate.name = trimmedName;
+    if (trimmedPhone !== undefined) contactUpdate.phone = trimmedPhone || null;
+    if (trimmedNewEmail !== undefined && trimmedNewEmail) contactUpdate.email = trimmedNewEmail;
+
+    if (trimmedNewEmail && effectiveEmail && trimmedNewEmail !== effectiveEmail) {
+      const conflictUser = await prisma.user.findUnique({ where: { email: trimmedNewEmail }, select: { id: true } });
+      if (conflictUser) {
+        throw ApiError.conflict(`A user account with email ${trimmedNewEmail} already exists.`);
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (leadIds.length && Object.keys(leadUpdate).length > 0) {
+        await tx.lead.updateMany({ where: { id: { in: leadIds } }, data: leadUpdate });
+      }
+      if (jobIds.length && Object.keys(jobUpdate).length > 0) {
+        await tx.job.updateMany({ where: { id: { in: jobIds } }, data: jobUpdate });
+      }
+      if ((contactIds.length || effectiveEmail) && Object.keys(contactUpdate).length > 0) {
+        await tx.contact.updateMany({
+          where: {
+            OR: [
+              ...(contactIds.length ? [{ id: { in: contactIds } }] : []),
+              ...(effectiveEmail ? [{ email: effectiveEmail }] : []),
+            ],
+          },
+          data: contactUpdate,
+        });
+      }
+      if (effectiveEmail && (trimmedName !== undefined || trimmedPhone !== undefined || trimmedNewEmail)) {
+        const userUpdate = {};
+        if (trimmedName !== undefined) userUpdate.name = trimmedName;
+        if (trimmedPhone !== undefined) userUpdate.phone = trimmedPhone || null;
+        if (trimmedNewEmail && trimmedNewEmail !== effectiveEmail) userUpdate.email = trimmedNewEmail;
+        if (Object.keys(userUpdate).length > 0) {
+          await tx.user.updateMany({
+            where: { email: effectiveEmail, role: 'CUSTOMER' },
+            data: userUpdate,
+          });
+        }
+      }
+    });
+
+    await logActivity({
+      jobId: jobIds[0] || null,
+      leadId: leadIds[0] || null,
+      actorType: 'ADMIN',
+      actorId: req.user?.id || null,
+      type: 'CLIENT_DETAILS_UPDATED',
+      title: 'Client Details Updated',
+      summary: `Client details amended by ${req.user?.name || req.user?.email || 'Admin'}.`,
+    }).catch(() => {});
+
+    return ApiResponse.success(
+      res,
+      {
+        name: trimmedName,
+        email: trimmedNewEmail || effectiveEmail,
+        phone: trimmedPhone,
+        propertyAddress: trimmedAddress,
+        postcode: trimmedPostcode,
+      },
+      'Client details updated successfully.'
+    );
   } catch (error) {
     next(error);
   }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { buildPhoneSearchVariants } from '../utils/phoneNormalizer.js';
 
 const contactSchema = z.object({
   name: z.string().trim().min(1, 'Name is required').max(191),
@@ -43,23 +44,23 @@ export const listContacts = async (req, res, next) => {
       const q = String(search).trim();
       const qCompact = q.replace(/[\s\-()]+/g, '');
       const hasDigits = /\d/.test(qCompact);
+      const phoneVariants = hasDigits ? buildPhoneSearchVariants(q) : [];
       const orClauses = [
         { name: { contains: q } },
         { email: { contains: q } },
         { phone: { contains: q } },
         { primaryJobs: { some: { clientPhone: { contains: q } } } },
       ];
-      if (hasDigits && qCompact && qCompact !== q) {
-        orClauses.push({ phone: { contains: qCompact } });
-        orClauses.push({ primaryJobs: { some: { clientPhone: { contains: qCompact } } } });
-      }
       if (hasDigits) {
+        for (const variant of phoneVariants) {
+          if (variant === q) continue;
+          orClauses.push({ phone: { contains: variant } });
+          orClauses.push({ primaryJobs: { some: { clientPhone: { contains: variant } } } });
+        }
+        const leadPhoneOr = phoneVariants.map((variant) => ({ clientPhone: { contains: variant } }));
         const matchingLeads = await prisma.lead.findMany({
           where: {
-            OR: [
-              { clientPhone: { contains: q } },
-              ...(qCompact && qCompact !== q ? [{ clientPhone: { contains: qCompact } }] : []),
-            ],
+            OR: leadPhoneOr.length > 0 ? leadPhoneOr : [{ clientPhone: { contains: q } }],
           },
           select: { clientEmail: true },
           take: 50,

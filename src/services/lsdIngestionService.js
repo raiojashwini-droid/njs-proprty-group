@@ -6,6 +6,7 @@ import { generateLeadReference } from '../utils/references.js';
 import { ensureCustomerUser } from './customerUserService.js';
 import { mapLsdService } from '../config/lsdServiceMap.js';
 import { sendStage1WelcomeEmail } from './twoStageEmailService.js';
+import { normalizeUkPhoneForStorage } from '../utils/phoneNormalizer.js';
 
 export const LSD_SOURCE = 'Local Surveyors Direct';
 const THIRTY_DAYS_MS = 30 * 24 * 60 * 60 * 1000;
@@ -171,9 +172,9 @@ export const normalizeLsdPayload = (raw = {}) => {
   const clientEmail = String(
     raw.clientEmail || raw.email || raw.customerEmail || ''
   ).trim().toLowerCase();
-  const clientPhone = String(
+  const clientPhone = normalizeUkPhoneForStorage(
     raw.clientPhone || raw.phone || raw.customerPhone || raw.telephone || ''
-  ).trim();
+  );
   const postcode = String(
     raw.postcode || raw.propertyPostcode || ''
   ).trim().toUpperCase();
@@ -348,7 +349,7 @@ const parseOptionalDecimal = (val) => {
 };
 
 const cleanLsdPhone = (rawPhone) => {
-  const s = String(rawPhone ?? '').trim().replace(/[^\d\s+()-]/g, '').replace(/\s+/g, ' ').trim();
+  const s = normalizeUkPhoneForStorage(rawPhone);
   const digits = s.replace(/\D/g, '');
   if (!digits || digits.length < 7) return null;
   if (/^(\d)\1+$/.test(digits)) return null; // e.g. "0000000" or "0000"

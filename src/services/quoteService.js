@@ -6,6 +6,7 @@ import { sendPortalActivationEmail } from './emailService.js';
 import { sendStage2QuoteIssuedEmail } from './twoStageEmailService.js';
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
 import { generateQuoteReference, generateLeadReference } from '../utils/references.js';
+import { formatClientPartyLabel } from '../utils/clientParty.js';
 
 /**
  * Single source of truth for issuing quotations in the system.
@@ -101,14 +102,41 @@ export const issueQuote = async ({
     );
   }
 
-  // Extract client and property information strictly from DB record
-  const clientName = (lead?.clientName || job?.clientName || 'Valued Client').trim();
-  const clientEmail = (lead?.clientEmail || job?.clientEmail || '').toLowerCase().trim();
-  const propertyAddress = (lead?.propertyAddress || job?.propertyAddress || 'Subject Property').trim();
+  // Extract client and property information, preferring explicit edits from the quotation modal when provided
+  const cleanOverrideName = fallbackName ? String(fallbackName).trim() : '';
+  const cleanOverridePhone = fallbackPhone ? String(fallbackPhone).trim() : '';
+  const cleanOverrideAddress = fallbackAddress ? String(fallbackAddress).trim() : '';
+  const cleanOverrideEmail = cleanFallbackEmail && cleanFallbackEmail.includes('@') ? cleanFallbackEmail : '';
+
+  const clientName = (cleanOverrideName || lead?.clientName || job?.clientName || 'Valued Client').trim();
+  const clientEmail = (cleanOverrideEmail || lead?.clientEmail || job?.clientEmail || '').toLowerCase().trim();
+  const propertyAddress = (cleanOverrideAddress || lead?.propertyAddress || job?.propertyAddress || 'Subject Property').trim();
   const targetSurveyType = (serviceType || lead?.serviceType || job?.serviceType || 'RICS Level 2 Home Survey').trim();
 
   if (!clientEmail || !clientEmail.includes('@')) {
     throw ApiError.badRequest('A valid client email address is required to issue a quotation.');
+  }
+
+  // Persist amended client/property details back to Lead/Job when changed in the quotation form
+  if (lead) {
+    const leadPatch = {};
+    if (cleanOverrideName && cleanOverrideName !== lead.clientName) leadPatch.clientName = cleanOverrideName;
+    if (cleanOverridePhone && cleanOverridePhone !== lead.clientPhone) leadPatch.clientPhone = cleanOverridePhone;
+    if (cleanOverrideEmail && cleanOverrideEmail !== (lead.clientEmail || '').toLowerCase()) leadPatch.clientEmail = cleanOverrideEmail;
+    if (cleanOverrideAddress && cleanOverrideAddress !== lead.propertyAddress) leadPatch.propertyAddress = cleanOverrideAddress;
+    if (Object.keys(leadPatch).length > 0) {
+      lead = await prisma.lead.update({ where: { id: lead.id }, data: leadPatch });
+    }
+  }
+  if (job) {
+    const jobPatch = {};
+    if (cleanOverrideName && cleanOverrideName !== job.clientName) jobPatch.clientName = cleanOverrideName;
+    if (cleanOverridePhone && cleanOverridePhone !== job.clientPhone) jobPatch.clientPhone = cleanOverridePhone;
+    if (cleanOverrideEmail && cleanOverrideEmail !== (job.clientEmail || '').toLowerCase()) jobPatch.clientEmail = cleanOverrideEmail;
+    if (cleanOverrideAddress && cleanOverrideAddress !== job.propertyAddress) jobPatch.propertyAddress = cleanOverrideAddress;
+    if (Object.keys(jobPatch).length > 0) {
+      job = await prisma.job.update({ where: { id: job.id }, data: jobPatch });
+    }
   }
 
   // 2. VAT status guard + Financial calculation
@@ -273,10 +301,17 @@ export const issueQuote = async ({
           }).catch(() => null)
         : null;
 
+    const partyDisplayName = formatClientPartyLabel({
+      clientName,
+      clientType: job?.clientType || lead?.clientType || 'INDIVIDUAL',
+      clientCompanyName: job?.clientCompanyName || lead?.clientCompanyName || '',
+      additionalClients: job?.additionalClients || lead?.additionalClients || [],
+    });
+
     const emailRes = await sendStage2QuoteIssuedEmail({
       quote: newQuote,
       to: clientEmail,
-      clientName,
+      clientName: partyDisplayName,
       propertyAddress,
       serviceType: targetSurveyType,
       quoteLink: targetQuoteLink,

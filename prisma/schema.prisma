@@ -137,6 +137,11 @@ model Lead {
   lsdDuff              Boolean        @default(false)
   possibleDuplicateLeadId Int?
   lsdFee          Decimal?       @db.Decimal(12, 2)
+  clientType      String         @default("INDIVIDUAL") @db.VarChar(32)
+  clientCompanyName    String?   @db.VarChar(191)
+  clientCompanyNumber  String?   @db.VarChar(64)
+  clientCompanyAddress String?   @db.VarChar(255)
+  additionalClients    Json?
   status          LeadStatus     @default(NEW)
   companyId       Int?
   viewedAt        DateTime?
@@ -159,10 +164,13 @@ model Lead {
   @@index([companyId], map: "leads_companyId_fkey")
   @@index([postcode])
   @@index([clientName])
+  @@index([clientEmail])
+  @@index([isHistorical, cancelled, stage])
   @@index([createdAt])
   @@index([source, createdAt])
   @@index([status, createdAt])
   @@index([isHistorical, createdAt])
+  @@index([clientEmail])
   @@map("leads")
 }
 
@@ -298,6 +306,11 @@ model Job {
   reportGeneratedAt       DateTime?
   qaApprovedBy            String?
   qaApprovedAt            DateTime?
+  clientType              String           @default("INDIVIDUAL") @db.VarChar(32)
+  clientCompanyName       String?          @db.VarChar(191)
+  clientCompanyNumber     String?          @db.VarChar(64)
+  clientCompanyAddress    String?          @db.VarChar(255)
+  additionalClients       Json?
   createdAt               DateTime         @default(now())
   updatedAt               DateTime         @updatedAt
   auditTimeline           AuditLog[]
@@ -339,6 +352,8 @@ model Job {
   @@index([surveyorId], map: "jobs_surveyorId_fkey")
   @@index([postcode])
   @@index([clientName])
+  @@index([clientEmail])
+  @@index([isHistorical, cancelled, stage])
   @@index([createdAt])
   @@map("jobs")
 }
@@ -1101,6 +1116,7 @@ model Contact {
   agentJobs   Job[]    @relation("AgentContactJobs")
 
   @@index([email])
+  @@index([phone])
   @@index([name])
   @@index([companyId])
   @@map("contacts")

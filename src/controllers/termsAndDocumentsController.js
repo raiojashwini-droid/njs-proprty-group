@@ -16,6 +16,7 @@ import {
   getMissingFieldsForTemplate,
 } from '../services/termsTemplateService.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
+import { formatClientPartyLabel } from '../utils/clientParty.js';
 import {
   CLIENT_REQUIREMENTS_DIR,
   CLIENT_TERMS_SOURCES,
@@ -483,11 +484,18 @@ export const issueTermsAgreement = async (req, res, next) => {
       }
     }
 
+    const partyClientName = formatClientPartyLabel({
+      clientName: clientName || job.clientName || 'Valued Client',
+      clientType: job.clientType || 'INDIVIDUAL',
+      clientCompanyName: job.clientCompanyName || '',
+      additionalClients: job.additionalClients || [],
+    });
+
     const term = await prisma.term.create({
       data: {
         reference,
         jobId: job.id,
-        clientName: clientName || job.clientName || 'Valued Client',
+        clientName: partyClientName,
         clientEmail: recipientEmail,
         documentTitle: documentTitle || rendered.documentTitle,
         templateId: rendered.templateId,
@@ -514,7 +522,7 @@ export const issueTermsAgreement = async (req, res, next) => {
     if (recipientEmail && recipientEmail.includes('@')) {
       const emailRes = await sendTermsProposalEmail({
         to: recipientEmail,
-        clientName: clientName || job.clientName || 'Valued Client',
+        clientName: partyClientName,
         jobRef: job.reference,
         propertyAddress: job.propertyAddress,
         surveyType: job.serviceType,

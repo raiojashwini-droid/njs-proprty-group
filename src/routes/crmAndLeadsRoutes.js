@@ -4,10 +4,14 @@ import {
   getCrmMetrics,
   markLeadViewed,
   getClientFile,
+  archiveClientRecord,
+  deleteClientRecord,
+  updateClientDetails,
   createLead,
   updateLeadStatus,
   deleteLead,
   addCallLog,
+  addInternalNote,
   addComplaint,
   resolveComplaint,
   ingestLsdLead,
@@ -32,6 +36,9 @@ router.use(authorizeRoles('ADMIN'));
 router.get('/', getCrmAndLeads);
 router.get('/metrics', getCrmMetrics);
 router.get('/client-file', getClientFile);
+router.patch('/client-file/details', updateClientDetails);
+router.post('/client-file/archive', archiveClientRecord);
+router.post('/client-file/delete', deleteClientRecord);
 router.post('/', createLead);
 router.post('/lsd/import', importLsdAdmin);
 router.get('/lsd/webhook-logs', getLsdWebhookLogs);
@@ -40,6 +47,7 @@ router.delete('/:id', authorizeOwner, deleteLead);
 router.patch('/:id/status', updateLeadStatus);
 router.patch('/:id/view', markLeadViewed);
 router.post('/call-logs', addCallLog);
+router.post('/client-file/notes', addInternalNote);
 router.post('/complaints', addComplaint);
 router.patch('/complaints/:id/resolve', resolveComplaint);
 

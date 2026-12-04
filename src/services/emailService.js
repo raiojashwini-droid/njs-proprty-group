@@ -1065,6 +1065,8 @@ export const sendReportReadyEmail = async ({
   surveyType,
   reportPdfUrl,
   attachments = [],
+  jobId = null,
+  leadId = null,
 }) => {
   const formattedClientName = capitalizeName(clientName);
   const frontendBase = getFrontendBaseUrl();
@@ -1120,6 +1122,8 @@ export const sendReportReadyEmail = async ({
       attachments: Array.isArray(attachments) && attachments.length > 0 ? attachments : undefined,
       templateKey: 'REPORT_READY',
       recipientRole: 'CUSTOMER',
+      jobId,
+      leadId,
     });
 
     if (to.toLowerCase() !== ENQUIRY_INBOX.toLowerCase()) {

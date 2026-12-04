@@ -505,6 +505,8 @@ export const updateJobStage = async (req, res, next) => {
             propertyAddress: job.propertyAddress || updated.propertyAddress || 'Subject Property',
             surveyType: job.serviceType || updated.serviceType || 'RICS Level 2 Home Survey',
             reportPdfUrl: job.reportPdfUrl || updated.reportPdfUrl,
+            jobId: job.id,
+            leadId: job.leadId,
           });
           stageEmailSent = Boolean(emailRes?.success);
           stageEmailError = emailRes?.error || null;

@@ -6,7 +6,7 @@
     "yourId": ["Your ID", "YourID", "Reference", "Ref"],
     "clientName": ["Name", "Client Name", "Customer", "Client"],
     "clientEmail": ["Email", "Client Email", "Customer Email", "Customer Email Address"],
-    "clientPhone": ["Phone", "Telephone", "Mobile", "Client Phone"],
+    "clientPhone": ["Phone", "Telephone", "Mobile", "Client Phone", "Phone Number", "Telephone Number", "Mobile Number", "Mobile Phone", "Customer Phone", "Client Telephone", "Contact Number", "Tel", "Phone 1", "Mobile 1"],
     "propertyAddress": ["Address", "Property Address", "Property"],
     "postcode": ["Postcode", "Post Code", "Postal Code"],
     "serviceType": ["Survey Type", "Service", "Product", "Survey", "Services"],
