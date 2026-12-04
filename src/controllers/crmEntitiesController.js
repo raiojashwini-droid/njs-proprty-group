@@ -41,18 +41,48 @@ export const listContacts = async (req, res, next) => {
     if (type) where.type = String(type).toUpperCase();
     if (search) {
       const q = String(search).trim();
-      where.OR = [
+      const qCompact = q.replace(/[\s\-()]+/g, '');
+      const hasDigits = /\d/.test(qCompact);
+      const orClauses = [
         { name: { contains: q } },
         { email: { contains: q } },
         { phone: { contains: q } },
+        { primaryJobs: { some: { clientPhone: { contains: q } } } },
       ];
+      if (hasDigits && qCompact && qCompact !== q) {
+        orClauses.push({ phone: { contains: qCompact } });
+        orClauses.push({ primaryJobs: { some: { clientPhone: { contains: qCompact } } } });
+      }
+      if (hasDigits) {
+        const matchingLeads = await prisma.lead.findMany({
+          where: {
+            OR: [
+              { clientPhone: { contains: q } },
+              ...(qCompact && qCompact !== q ? [{ clientPhone: { contains: qCompact } }] : []),
+            ],
+          },
+          select: { clientEmail: true },
+          take: 50,
+        });
+        const leadEmails = matchingLeads.map((l) => l.clientEmail).filter(Boolean);
+        if (leadEmails.length > 0) {
+          orClauses.push({ email: { in: leadEmails } });
+        }
+      }
+      where.OR = orClauses;
     }
 
-    const [items, total] = await Promise.all([
+    const [rawItems, total] = await Promise.all([
       prisma.contact.findMany({
         where,
         include: {
           company: { select: { id: true, name: true, type: true } },
+          primaryJobs: {
+            where: { clientPhone: { not: null } },
+            select: { clientPhone: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
           _count: { select: { primaryJobs: true, agentJobs: true } },
         },
         orderBy: { createdAt: 'desc' },
@@ -61,6 +91,32 @@ export const listContacts = async (req, res, next) => {
       }),
       prisma.contact.count({ where }),
     ]);
+
+    const emailsNeedingPhone = rawItems
+      .filter((c) => !c.phone && !c.primaryJobs?.[0]?.clientPhone && c.email)
+      .map((c) => c.email);
+    const leadPhoneByEmail = new Map();
+    if (emailsNeedingPhone.length > 0) {
+      const leads = await prisma.lead.findMany({
+        where: { clientEmail: { in: emailsNeedingPhone }, clientPhone: { not: null } },
+        select: { clientEmail: true, clientPhone: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      for (const l of leads) {
+        const key = String(l.clientEmail || '').toLowerCase();
+        if (key && l.clientPhone && !leadPhoneByEmail.has(key)) {
+          leadPhoneByEmail.set(key, l.clientPhone);
+        }
+      }
+    }
+
+    const items = rawItems.map(({ primaryJobs, ...rest }) => ({
+      ...rest,
+      phone:
+        rest.phone ||
+        primaryJobs?.[0]?.clientPhone ||
+        (rest.email ? leadPhoneByEmail.get(String(rest.email).toLowerCase()) || null : null),
+    }));
 
     return ApiResponse.success(res, { items, total, page, limit });
   } catch (err) {
@@ -91,7 +147,18 @@ export const getContactById = async (req, res, next) => {
       },
     });
     if (!contact) throw ApiError.notFound('Contact not found');
-    return ApiResponse.success(res, { contact });
+
+    let resolvedPhone = contact.phone || contact.primaryJobs?.find((j) => j.clientPhone)?.clientPhone || null;
+    if (!resolvedPhone && contact.email) {
+      const lead = await prisma.lead.findFirst({
+        where: { clientEmail: contact.email, clientPhone: { not: null } },
+        select: { clientPhone: true },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (lead?.clientPhone) resolvedPhone = lead.clientPhone;
+    }
+
+    return ApiResponse.success(res, { contact: { ...contact, phone: resolvedPhone } });
   } catch (err) {
     return next(err);
   }
