@@ -78,7 +78,13 @@ export const listContacts = async (req, res, next) => {
         include: {
           company: { select: { id: true, name: true, type: true } },
           primaryJobs: {
-            where: { clientPhone: { not: null } },
+            where: { clientPhone: { not: null }, NOT: { clientPhone: '' } },
+            select: { clientPhone: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+          agentJobs: {
+            where: { clientPhone: { not: null }, NOT: { clientPhone: '' } },
             select: { clientPhone: true },
             orderBy: { createdAt: 'desc' },
             take: 1,
@@ -93,30 +99,55 @@ export const listContacts = async (req, res, next) => {
     ]);
 
     const emailsNeedingPhone = rawItems
-      .filter((c) => !c.phone && !c.primaryJobs?.[0]?.clientPhone && c.email)
+      .filter((c) => !c.phone && !c.primaryJobs?.[0]?.clientPhone && !c.agentJobs?.[0]?.clientPhone && c.email)
       .map((c) => c.email);
     const leadPhoneByEmail = new Map();
+    const userPhoneByEmail = new Map();
     if (emailsNeedingPhone.length > 0) {
-      const leads = await prisma.lead.findMany({
-        where: { clientEmail: { in: emailsNeedingPhone }, clientPhone: { not: null } },
-        select: { clientEmail: true, clientPhone: true },
-        orderBy: { createdAt: 'desc' },
-      });
+      const [leads, users] = await Promise.all([
+        prisma.lead.findMany({
+          where: {
+            clientEmail: { in: emailsNeedingPhone },
+            clientPhone: { not: null },
+            NOT: { clientPhone: '' },
+          },
+          select: { clientEmail: true, clientPhone: true },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.user.findMany({
+          where: {
+            email: { in: emailsNeedingPhone },
+            phone: { not: null },
+            NOT: { phone: '' },
+          },
+          select: { email: true, phone: true },
+        }),
+      ]);
       for (const l of leads) {
         const key = String(l.clientEmail || '').toLowerCase();
         if (key && l.clientPhone && !leadPhoneByEmail.has(key)) {
           leadPhoneByEmail.set(key, l.clientPhone);
         }
       }
+      for (const u of users) {
+        const key = String(u.email || '').toLowerCase();
+        if (key && u.phone && !userPhoneByEmail.has(key)) {
+          userPhoneByEmail.set(key, u.phone);
+        }
+      }
     }
 
-    const items = rawItems.map(({ primaryJobs, ...rest }) => ({
-      ...rest,
-      phone:
-        rest.phone ||
-        primaryJobs?.[0]?.clientPhone ||
-        (rest.email ? leadPhoneByEmail.get(String(rest.email).toLowerCase()) || null : null),
-    }));
+    const items = rawItems.map(({ primaryJobs, agentJobs, ...rest }) => {
+      const emailKey = rest.email ? String(rest.email).toLowerCase() : '';
+      return {
+        ...rest,
+        phone:
+          (rest.phone && String(rest.phone).trim()) ||
+          primaryJobs?.[0]?.clientPhone ||
+          agentJobs?.[0]?.clientPhone ||
+          (emailKey ? leadPhoneByEmail.get(emailKey) || userPhoneByEmail.get(emailKey) || null : null),
+      };
+    });
 
     return ApiResponse.success(res, { items, total, page, limit });
   } catch (err) {
