@@ -121,7 +121,7 @@ export const getDashboardSummary = async (req, res, next) => {
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-book'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-confirm'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['reports-to-submit'].where }),
-      prisma.quote.count({ where: { deletedAt: null } }),
+      prisma.lead.count(),
       prisma.job.count({ where: { cancelled: false, stage: { notIn: ['ENQUIRY', 'QUOTE_ISSUED'] } } }),
       prisma.contact.count(),
       prisma.property.count(),
@@ -168,7 +168,7 @@ export const getDashboardSummary = async (req, res, next) => {
         },
       ],
       tiles: [
-        { id: 'quotes', label: 'Quotes', count: quotesCount, route: '/admin/quotes' },
+        { id: 'quotes', label: 'ALL LEADS', count: quotesCount, route: '/admin/leads' },
         { id: 'jobs', label: 'Jobs', count: jobsCount, route: '/admin/jobs' },
         { id: 'contacts', label: 'Contacts', count: contactsCount, route: '/admin/contacts' },
         { id: 'properties', label: 'Properties', count: propertiesCount, route: '/admin/properties' },
