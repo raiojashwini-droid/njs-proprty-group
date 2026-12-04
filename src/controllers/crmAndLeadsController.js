@@ -6,6 +6,7 @@ import { logger } from '../utils/logger.js';
 import { sendQuoteProposalEmail } from '../services/emailService.js';
 import { sendStage1WelcomeEmail } from '../services/twoStageEmailService.js';
 import { ensureCustomerUser } from '../services/customerUserService.js';
+import { logActivity } from '../services/activityService.js';
 import { normalizeLeadStatus } from '../utils/jobStages.js';
 import { DASHBOARD_COUNTER_WHERE } from '../utils/dashboardDefinitions.js';
 import { formatClientPartyLabel, sanitizeAdditionalClients } from '../utils/clientParty.js';
@@ -405,7 +406,59 @@ export const addCallLog = async (req, res, next) => {
       },
     });
 
+    await logActivity({
+      jobId: jobId ? parseInt(jobId, 10) : null,
+      leadId: leadId ? parseInt(leadId, 10) : null,
+      actorType: 'ADMIN',
+      actorId: req.user?.id || null,
+      type: 'CALL_LOGGED',
+      title: 'Telephone Call Logged',
+      summary: `${summary} (by ${req.user?.name || 'Staff'})`,
+    }).catch(() => {});
+
     return ApiResponse.created(res, { callLog }, 'Call log appended');
+  } catch (error) {
+    next(error);
+  }
+};
+
+// Point 23: Separate Private Internal Note (appears in Activity Timeline, hidden from customer)
+export const addInternalNote = async (req, res, next) => {
+  try {
+    const { leadId, jobId, title, note } = req.body || {};
+    const cleanNote = String(note || '').trim();
+    if (!cleanNote) {
+      throw ApiError.badRequest('Note content is required.');
+    }
+
+    const parsedLeadId = leadId && !Number.isNaN(parseInt(leadId, 10)) ? parseInt(leadId, 10) : null;
+    const parsedJobId = jobId && !Number.isNaN(parseInt(jobId, 10)) ? parseInt(jobId, 10) : null;
+    const cleanTitle = String(title || '').trim() || 'Internal Staff Note (Private)';
+
+    let jobNote = null;
+    if (parsedJobId) {
+      jobNote = await prisma.jobNote.create({
+        data: {
+          jobId: parsedJobId,
+          authorId: req.user.id,
+          body: cleanTitle !== 'Internal Staff Note (Private)' ? `${cleanTitle}: ${cleanNote}` : cleanNote,
+          visibleToCustomer: false,
+        },
+      });
+    }
+
+    const activity = await logActivity({
+      jobId: parsedJobId,
+      leadId: parsedLeadId,
+      actorType: 'ADMIN',
+      actorId: req.user?.id || null,
+      type: 'INTERNAL_NOTE',
+      title: cleanTitle,
+      summary: `${cleanNote} (Private note by ${req.user?.name || req.user?.email || 'Staff'})`,
+      metadata: { private: true, authorName: req.user?.name || null },
+    });
+
+    return ApiResponse.created(res, { activity, jobNote }, 'Internal note added');
   } catch (error) {
     next(error);
   }
