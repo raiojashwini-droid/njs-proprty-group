@@ -105,7 +105,6 @@ export const getRecentActivity = async (req, res, next) => {
 export const getDashboardSummary = async (req, res, next) => {
   try {
     const [
-      leadsNotViewed,
       quotesToSubmit,
       termsToSend,
       appointmentsToBook,
@@ -117,7 +116,6 @@ export const getDashboardSummary = async (req, res, next) => {
       propertiesCount,
       companiesCount,
     ] = await Promise.all([
-      prisma.lead.count({ where: DASHBOARD_COUNTER_WHERE['not-viewed'].where }),
       prisma.lead.count({ where: DASHBOARD_COUNTER_WHERE['quotes-to-submit'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['terms-to-send'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-book'].where }),
@@ -133,13 +131,6 @@ export const getDashboardSummary = async (req, res, next) => {
     return ApiResponse.success(res, {
       lastUpdated: new Date().toISOString(),
       counters: [
-        {
-          id: 'not-viewed',
-          label: 'Leads not viewed',
-          count: leadsNotViewed,
-          color: 'rose',
-          route: '/admin/leads?filter=not-viewed',
-        },
         {
           id: 'quotes-to-submit',
           label: 'Quotes to submit',
