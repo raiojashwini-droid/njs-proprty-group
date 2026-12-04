@@ -26,6 +26,10 @@ function getOrCreateSmtpTransporter() {
     host,
     port,
     secure,
+    family: 4,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 15000,
     auth: user ? { user, pass } : undefined,
   });
   cachedTransporterKey = key;
