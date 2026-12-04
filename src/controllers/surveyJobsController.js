@@ -879,6 +879,21 @@ export const rescheduleSurveyJob = async (req, res, next) => {
       rescheduleEmailError = emailErr.message;
     }
 
+    await logActivity({
+      jobId: job.id,
+      actorType: 'ADMIN',
+      actorId: req.user?.id,
+      eventType: 'INSPECTION_REARRANGED',
+      summary: `Inspection rearranged to ${updated.inspectionDate ? new Date(updated.inspectionDate).toLocaleDateString('en-GB') : 'new date'} (${updated.inspectionTime || 'slot'}).${reason ? ` Reason: ${reason}` : ''}`,
+      metadata: {
+        inspectionDate: updated.inspectionDate,
+        inspectionTime: updated.inspectionTime,
+        surveyorId: validSurveyorId,
+        reason: reason || null,
+        emailSent: rescheduleEmailSent,
+      },
+    }).catch(() => {});
+
     return ApiResponse.success(
       res,
       { job: updated, emailSent: rescheduleEmailSent, emailError: rescheduleEmailError },
