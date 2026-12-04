@@ -4,6 +4,7 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { logActivity } from '../services/activityService.js';
 import { issueQuote } from '../services/quoteService.js';
+import { renderStage2QuoteEmail } from '../services/twoStageEmailService.js';
 import {
   sendQuoteAcceptedEmail,
   sendInvoiceReceiptEmail,
@@ -127,6 +128,61 @@ export const getQuotationsAndPaymentsMetrics = async (req, res, next) => {
   }
 };
 
+export const previewQuoteEmail = async (req, res, next) => {
+  try {
+    const {
+      leadId,
+      jobId,
+      baseFee = 0,
+      discount = 0,
+      surveyType,
+      clientName,
+      clientEmail,
+      propertyAddress,
+      isLsdSource = false,
+      lsdEstimate = null,
+    } = req.body || {};
+
+    const company = await getCompanyConfig();
+    const parsedBaseFee = Math.max(0, parseFloat(baseFee) || 0);
+    const parsedDiscount = Math.max(0, parseFloat(discount) || 0);
+    const subtotal = Math.max(0, Math.round((parsedBaseFee - parsedDiscount) * 100) / 100);
+    const vatRate = company.vatStatus === 'REGISTERED' ? 0.2 : 0;
+    const vatAmount = Math.round(subtotal * vatRate * 100) / 100;
+    const totalAmount = Math.round((subtotal + vatAmount) * 100) / 100;
+
+    const frontendBase = (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'http://localhost:5175').split(',')[0];
+    const quoteLink = `${frontendBase}/customer/my-quotations?leadId=${leadId || ''}&jobId=${jobId || ''}`;
+
+    const rendered = await renderStage2QuoteEmail({
+      clientName: clientName || 'Valued Client',
+      propertyAddress: propertyAddress || 'Subject Property',
+      serviceType: surveyType || 'RICS Level 2 Home Survey',
+      quoteLink,
+      vatStatus: company.vatStatus,
+      baseFee: parsedBaseFee,
+      discount: parsedDiscount,
+      vatAmount,
+      totalAmount,
+      isLsdSource: Boolean(isLsdSource),
+      lsdEstimate,
+    });
+
+    return ApiResponse.success(res, {
+      subject: rendered.subject,
+      html: rendered.html,
+      bodyHtml: rendered.bodyHtml,
+      subtotal,
+      vatAmount,
+      totalAmount,
+      vatRate,
+      to: clientEmail || '',
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const createQuote = async (req, res, next) => {
   try {
     const {
@@ -137,6 +193,10 @@ export const createQuote = async (req, res, next) => {
       surveyType,
       inclusions,
       validDays = 30,
+      clientEmail,
+      clientName,
+      clientPhone,
+      propertyAddress,
     } = req.body;
 
     if (!baseFee || parseFloat(baseFee) <= 0) {
@@ -155,6 +215,10 @@ export const createQuote = async (req, res, next) => {
       inclusions: inclusions ? (typeof inclusions === 'string' ? inclusions : JSON.stringify(inclusions)) : undefined,
       validUntil,
       issuedBy: req.user?.id,
+      clientEmail,
+      clientName,
+      clientPhone,
+      propertyAddress,
     });
 
     const { quote, emailSent, emailError } = result;

@@ -834,101 +834,144 @@ export const getClientFile = async (req, res, next) => {
     const { leadId, jobId, email } = req.query;
     const parsedLeadId = leadId ? parseInt(leadId, 10) : null;
     const parsedJobId = jobId ? parseInt(jobId, 10) : null;
+    const hasLeadId = Boolean(parsedLeadId && !Number.isNaN(parsedLeadId));
+    const hasJobId = Boolean(parsedJobId && !Number.isNaN(parsedJobId));
+
+    const leadInclude = {
+      quotes: {
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'desc' },
+      },
+    };
+    const jobInclude = {
+      surveyor: { select: { id: true, name: true } },
+      primaryContact: { select: { id: true, name: true, email: true, phone: true } },
+      quotes: {
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'desc' },
+      },
+      terms: {
+        select: {
+          id: true,
+          reference: true,
+          documentTitle: true,
+          signed: true,
+          signedAt: true,
+          templateId: true,
+          templateVersion: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+      invoices: {
+        select: {
+          id: true,
+          invoiceNumber: true,
+          subtotal: true,
+          vatAmount: true,
+          total: true,
+          status: true,
+          bacsReference: true,
+          paidAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+      documents: {
+        select: {
+          id: true,
+          type: true,
+          originalName: true,
+          mime: true,
+          size: true,
+          visibleToCustomer: true,
+          createdAt: true,
+        },
+        orderBy: { createdAt: 'desc' },
+      },
+    };
+
+    // Priority lookup: leadId -> jobId -> email (never mix two different clients sharing an email)
+    const [requestedLead, requestedJob] = await Promise.all([
+      hasLeadId
+        ? prisma.lead.findUnique({ where: { id: parsedLeadId }, include: leadInclude })
+        : Promise.resolve(null),
+      hasJobId
+        ? prisma.job.findUnique({ where: { id: parsedJobId }, include: jobInclude })
+        : Promise.resolve(null),
+    ]);
+
     let resolvedEmail = email ? String(email).toLowerCase().trim() : null;
-
-    if (!resolvedEmail && parsedJobId && !Number.isNaN(parsedJobId)) {
-      const j = await prisma.job.findUnique({
-        where: { id: parsedJobId },
-        select: { clientEmail: true },
-      });
-      if (j?.clientEmail) resolvedEmail = j.clientEmail.toLowerCase().trim();
+    if (requestedLead?.clientEmail) {
+      resolvedEmail = requestedLead.clientEmail.toLowerCase().trim();
+    } else if (requestedJob?.clientEmail) {
+      resolvedEmail = requestedJob.clientEmail.toLowerCase().trim();
     }
 
-    if (!resolvedEmail && parsedLeadId && !Number.isNaN(parsedLeadId)) {
-      const l = await prisma.lead.findUnique({
-        where: { id: parsedLeadId },
-        select: { clientEmail: true },
-      });
-      if (l?.clientEmail) resolvedEmail = l.clientEmail.toLowerCase().trim();
-    }
-
-    if (!resolvedEmail && !parsedLeadId && !parsedJobId) {
+    if (!resolvedEmail && !hasLeadId && !hasJobId) {
       throw ApiError.badRequest('Provide leadId, jobId, or email to load client file');
     }
 
-    const leadWhere = resolvedEmail
-      ? { clientEmail: resolvedEmail }
-      : { id: parsedLeadId || -1 };
-    const jobWhere = resolvedEmail
-      ? { clientEmail: resolvedEmail }
-      : { id: parsedJobId || -1 };
+    let leads = [];
+    let jobs = [];
 
-    const [leads, jobs, user] = await Promise.all([
-      prisma.lead.findMany({
-        where: leadWhere,
-        include: {
-          quotes: {
-            where: { deletedAt: null },
-            orderBy: { createdAt: 'desc' },
-          },
+    if (hasLeadId && requestedLead) {
+      const linkedJobs = await prisma.job.findMany({
+        where: {
+          OR: [
+            { leadId: requestedLead.id },
+            ...(hasJobId ? [{ id: parsedJobId }] : []),
+          ],
         },
+        include: jobInclude,
         orderBy: { createdAt: 'desc' },
-      }),
-      prisma.job.findMany({
-        where: jobWhere,
-        include: {
-          surveyor: { select: { id: true, name: true } },
-          quotes: {
-            where: { deletedAt: null },
-            orderBy: { createdAt: 'desc' },
-          },
-          terms: {
-            select: {
-              id: true,
-              reference: true,
-              documentTitle: true,
-              signed: true,
-              signedAt: true,
-              templateId: true,
-              templateVersion: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          },
-          invoices: {
-            select: {
-              id: true,
-              invoiceNumber: true,
-              subtotal: true,
-              vatAmount: true,
-              total: true,
-              status: true,
-              bacsReference: true,
-              paidAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          },
-          documents: {
-            select: {
-              id: true,
-              type: true,
-              originalName: true,
-              mime: true,
-              size: true,
-              visibleToCustomer: true,
-              createdAt: true,
-            },
-            orderBy: { createdAt: 'desc' },
-          },
-        },
-        orderBy: { createdAt: 'desc' },
-      }),
+      });
+      leads = [requestedLead];
+      jobs = linkedJobs;
+    } else if (hasJobId && requestedJob) {
+      const linkedLead = requestedJob.leadId
+        ? await prisma.lead.findUnique({ where: { id: requestedJob.leadId }, include: leadInclude })
+        : null;
+      jobs = [requestedJob];
+      leads = linkedLead ? [linkedLead] : [];
+    } else if (resolvedEmail) {
+      [leads, jobs] = await Promise.all([
+        prisma.lead.findMany({
+          where: { clientEmail: resolvedEmail },
+          include: leadInclude,
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.job.findMany({
+          where: { clientEmail: resolvedEmail },
+          include: jobInclude,
+          orderBy: { createdAt: 'desc' },
+        }),
+      ]);
+    }
+
+    const primaryLead = requestedLead || leads[0] || null;
+    const primaryJob = requestedJob || jobs[0] || null;
+    const targetClientName = (primaryLead?.clientName || primaryJob?.clientName || '').trim().toLowerCase();
+
+    const [user, emailContact] = await Promise.all([
       resolvedEmail
         ? prisma.user.findUnique({
             where: { email: resolvedEmail },
             select: { id: true, name: true, email: true, phone: true, status: true },
           })
         : Promise.resolve(null),
+      !primaryJob?.primaryContact && resolvedEmail
+        ? prisma.contact.findFirst({
+            where: { email: resolvedEmail },
+            orderBy: { updatedAt: 'desc' },
+            select: { id: true, name: true, email: true, phone: true },
+          })
+        : Promise.resolve(null),
     ]);
+
+    const matchedContact =
+      primaryJob?.primaryContact ||
+      (emailContact && (!targetClientName || emailContact.name?.trim().toLowerCase() === targetClientName)
+        ? emailContact
+        : null);
 
     const leadIds = [...new Set([...(parsedLeadId ? [parsedLeadId] : []), ...leads.map((l) => l.id)])];
     const jobIds = [...new Set([...(parsedJobId ? [parsedJobId] : []), ...jobs.map((j) => j.id)])];
@@ -963,17 +1006,29 @@ export const getClientFile = async (req, res, next) => {
       if (!quoteMap.has(q.id)) {
         quoteMap.set(q.id, {
           ...q,
-          baseFee: Number(q.baseFee),
-          vatRate: Number(q.vatRate),
-          vatAmount: Number(q.vatAmount),
-          totalAmount: Number(q.totalAmount),
+          baseFee: q.baseFee !== null && q.baseFee !== undefined ? Number(q.baseFee) : null,
+          vatRate: q.vatRate !== null && q.vatRate !== undefined ? Number(q.vatRate) : null,
+          vatAmount: q.vatAmount !== null && q.vatAmount !== undefined ? Number(q.vatAmount) : null,
+          totalAmount: q.totalAmount !== null && q.totalAmount !== undefined ? Number(q.totalAmount) : null,
         });
       }
     }
 
-    const primaryLead = leads[0] || null;
-    const primaryJob = jobs[0] || null;
     const primaryQuote = [...quoteMap.values()][0] || null;
+    const finalEmail = resolvedEmail || primaryJob?.clientEmail || primaryLead?.clientEmail || '';
+    const emailLocalPart = finalEmail && finalEmail.includes('@') ? finalEmail.split('@')[0] : '';
+    const cleanName = (val) => {
+      const s = String(val || '').trim();
+      return s && s.toLowerCase() !== 'client' && s.toLowerCase() !== 'unnamed client' ? s : '';
+    };
+    const resolvedName =
+      cleanName(matchedContact?.name) ||
+      cleanName(primaryLead?.clientName) ||
+      cleanName(primaryJob?.clientName) ||
+      cleanName(user?.name) ||
+      emailLocalPart ||
+      'Client';
+
     const resolvedPostcode = primaryJob?.postcode || primaryLead?.postcode || null;
     const resolvedAddress =
       primaryJob?.propertyAddress ||
@@ -983,9 +1038,9 @@ export const getClientFile = async (req, res, next) => {
 
     return ApiResponse.success(res, {
       client: {
-        name: user?.name || primaryJob?.clientName || primaryLead?.clientName || 'Client',
-        email: resolvedEmail || primaryJob?.clientEmail || primaryLead?.clientEmail || '',
-        phone: user?.phone || primaryJob?.clientPhone || primaryLead?.clientPhone || '',
+        name: resolvedName,
+        email: finalEmail,
+        phone: matchedContact?.phone || primaryLead?.clientPhone || primaryJob?.clientPhone || user?.phone || '',
         address: resolvedAddress,
         postcode: resolvedPostcode,
         status: user?.status || null,

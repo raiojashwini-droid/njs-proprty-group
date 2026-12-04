@@ -16,7 +16,8 @@ import {
   sendStage1WelcomeEmail,
   stripAttachmentMentionWhenEmpty,
 } from '../services/twoStageEmailService.js';
-import { getResend, getFrontendBaseUrl } from '../services/emailService.js';
+import { getFrontendBaseUrl } from '../services/emailService.js';
+import { sendViaProvider } from '../services/emailProvider.js';
 import { STORAGE_ROOT, ensureDir, toRelativeStoragePath } from '../utils/fileStorage.js';
 
 const SERVICE_SLUGS = ATTACHMENT_CATEGORIES.map((c) => c.slug);
@@ -261,18 +262,16 @@ export const testSendStageTemplate = async (req, res, next) => {
       renderedBody = renderTemplateStrict(tpl.bodyHtml, sampleVars);
     }
 
-    const resend = getResend();
-    let dispatched = false;
-    if (resend) {
-      await resend.emails.send({
-        from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
-        to: [req.user.email],
-        subject: `[TEST] ${renderedSubject}`,
-        html: renderedBody,
-        ...(attachments.length > 0 ? { attachments } : {}),
-      });
-      dispatched = true;
-    }
+    const sendRes = await sendViaProvider({
+      from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
+      to: req.user.email,
+      subject: `[TEST] ${renderedSubject}`,
+      html: renderedBody,
+      attachments: attachments.length > 0 ? attachments : undefined,
+      templateKey: 'STAGE_EMAIL_TEST',
+      recipientRole: 'ADMIN',
+    });
+    const dispatched = Boolean(sendRes?.success);
 
     return ApiResponse.success(res, {
       to: req.user.email,

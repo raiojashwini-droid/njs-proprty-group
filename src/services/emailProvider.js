@@ -1,7 +1,63 @@
+import fs from 'fs';
 import { Resend } from 'resend';
 import nodemailer from 'nodemailer';
 import { prisma } from '../config/db.js';
 import { logActivity } from './activityService.js';
+
+let cachedTransporter = null;
+let cachedTransporterKey = '';
+
+function getOrCreateSmtpTransporter() {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const port = parseInt(process.env.SMTP_PORT || '587', 10);
+  const secure = String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true';
+  const user = (process.env.SMTP_USER || '').trim();
+  const pass = process.env.SMTP_PASS || '';
+  const key = `${host}|${port}|${secure}|${user}|${pass ? '1' : '0'}:${pass.length}`;
+
+  if (cachedTransporter && cachedTransporterKey === key) {
+    return cachedTransporter;
+  }
+
+  cachedTransporter = nodemailer.createTransport({
+    pool: true,
+    maxConnections: 5,
+    maxMessages: 100,
+    host,
+    port,
+    secure,
+    auth: user ? { user, pass } : undefined,
+  });
+  cachedTransporterKey = key;
+  return cachedTransporter;
+}
+
+function normalizeAttachmentsForResend(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return undefined;
+  const out = [];
+  for (const att of attachments) {
+    if (!att) continue;
+    if (att.content) {
+      out.push({ filename: att.filename || 'attachment.pdf', content: att.content });
+    } else if (att.path && fs.existsSync(att.path)) {
+      try {
+        out.push({
+          filename: att.filename || 'attachment.pdf',
+          content: fs.readFileSync(att.path),
+        });
+      } catch {
+        // skip unreadable attachment
+      }
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function normalizeAttachmentsForNodemailer(attachments) {
+  if (!Array.isArray(attachments) || attachments.length === 0) return undefined;
+  const out = attachments.filter((att) => att && (att.content || att.path));
+  return out.length > 0 ? out : undefined;
+}
 
 /**
  * Mask sensitive tokens/passwords in stored HTML bodies so secrets are never persisted in EmailLog.
@@ -54,8 +110,10 @@ export const sendViaProvider = async ({
   const recipients = Array.isArray(to) ? to : [to];
 
   const writeLog = async (result) => {
-    if (!templateKey && !dedupeKey) return;
-    const key = dedupeKey || `${templateKey}:${recipients[0]}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
+    const resolvedTemplateKey = templateKey || 'GENERAL';
+    const key =
+      dedupeKey ||
+      `${resolvedTemplateKey}:${recipients[0] || 'unknown'}:${Date.now()}:${Math.random().toString(36).slice(2, 7)}`;
     try {
       const createdLog = await prisma.emailLog.create({
         data: {
@@ -63,7 +121,7 @@ export const sendViaProvider = async ({
           leadId,
           recipientEmail: recipients[0] || 'unknown',
           recipientRole,
-          templateKey: templateKey || 'GENERAL',
+          templateKey: resolvedTemplateKey,
           dedupeKey: key,
           status: result.success ? 'SENT' : 'FAILED',
           provider: result.provider || provider,
@@ -77,76 +135,93 @@ export const sendViaProvider = async ({
         await logActivity({
           jobId,
           leadId,
-          type: templateKey === 'STAGE_1_WELCOME' ? 'WELCOME_EMAIL_SENT' : 'EMAIL_SENT',
+          type: resolvedTemplateKey === 'STAGE_1_WELCOME' ? 'WELCOME_EMAIL_SENT' : 'EMAIL_SENT',
           actorType: 'SYSTEM',
-          summary: `Email (${templateKey || 'GENERAL'}): ${subject}`,
+          summary: `Email (${resolvedTemplateKey}): ${subject}`,
           dedupeKey: `email-${createdLog.id}`,
           metadata: {
             emailLogId: createdLog.id,
-            templateKey: templateKey || 'GENERAL',
+            templateKey: resolvedTemplateKey,
             subject,
             recipientEmail: recipients[0] || 'unknown',
             emailStatus: createdLog.status,
           },
         }).catch(() => {});
       }
-    } catch {
-      // ignore duplicate dedupeKey
+      return createdLog.id;
+    } catch (dbErr) {
+      if (dbErr?.code !== 'P2002') {
+        console.error('[emailProvider EmailLog DB error]:', dbErr?.message || String(dbErr));
+      }
+      return null;
+    }
+  };
+
+  const sendViaResend = async (fallbackReason = null) => {
+    const key = (process.env.RESEND_API_KEY || '').trim();
+    if (!key || !key.startsWith('re_') || key.length < 12) {
+      const errMsg = fallbackReason
+        ? `SMTP failed (${fallbackReason}); RESEND_API_KEY missing or invalid`
+        : 'RESEND_API_KEY missing or invalid';
+      const resObj = { success: false, provider: fallbackReason ? 'smtp' : 'not_configured', error: errMsg, messageId: null };
+      const emailLogId = await writeLog(resObj);
+      return { ...resObj, emailLogId };
+    }
+    try {
+      const resend = new Resend(key);
+      const resendAttachments = normalizeAttachmentsForResend(attachments);
+      const res = await resend.emails.send({
+        from,
+        to: recipients,
+        subject,
+        html,
+        reply_to: replyTo,
+        ...(resendAttachments ? { attachments: resendAttachments } : {}),
+      });
+      if (res?.error) {
+        const resObj = {
+          success: false,
+          provider: 'resend',
+          error: res.error.message || JSON.stringify(res.error),
+          messageId: null,
+        };
+        const emailLogId = await writeLog(resObj);
+        return { ...resObj, emailLogId };
+      }
+      const resObj = { success: true, provider: 'resend', messageId: res?.data?.id || null, error: null };
+      const emailLogId = await writeLog(resObj);
+      return { ...resObj, emailLogId };
+    } catch (err) {
+      const resObj = { success: false, provider: 'resend', error: err?.message || 'Resend request failed', messageId: null };
+      const emailLogId = await writeLog(resObj);
+      return { ...resObj, emailLogId };
     }
   };
 
   if (provider === 'smtp') {
     if (!process.env.SMTP_HOST) {
-      return { success: false, provider: 'smtp', error: 'SMTP_HOST is not configured', messageId: null };
+      return await sendViaResend('SMTP_HOST is not configured');
     }
-    const transporter = nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
-      port: parseInt(process.env.SMTP_PORT || '587', 10),
-      secure: String(process.env.SMTP_SECURE || 'false').toLowerCase() === 'true',
-      auth: process.env.SMTP_USER
-        ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS || '' }
-        : undefined,
-    });
-    const info = await transporter.sendMail({
-      from: process.env.SMTP_FROM || from,
-      to: recipients.join(', '),
-      subject,
-      html,
-      replyTo,
-      attachments,
-    });
-    const resObj = { success: true, provider: 'smtp', messageId: info?.messageId || null, error: null };
-    await writeLog(resObj);
-    return resObj;
+    try {
+      const transporter = getOrCreateSmtpTransporter();
+      const smtpAttachments = normalizeAttachmentsForNodemailer(attachments);
+      const info = await transporter.sendMail({
+        from: process.env.SMTP_FROM || from,
+        to: recipients.join(', '),
+        subject,
+        html,
+        replyTo,
+        ...(smtpAttachments ? { attachments: smtpAttachments } : {}),
+      });
+      const resObj = { success: true, provider: 'smtp', messageId: info?.messageId || null, error: null };
+      const emailLogId = await writeLog(resObj);
+      return { ...resObj, emailLogId };
+    } catch (smtpErr) {
+      const safeErr = smtpErr?.message || 'SMTP send failed';
+      console.error('[emailProvider SMTP error]:', safeErr);
+      return await sendViaResend(safeErr);
+    }
   }
 
-  const key = (process.env.RESEND_API_KEY || '').trim();
-  if (!key || !key.startsWith('re_') || key.length < 12) {
-    const resObj = { success: false, provider: 'not_configured', error: 'RESEND_API_KEY missing or invalid', messageId: null };
-    await writeLog(resObj);
-    return resObj;
-  }
-  try {
-    const resend = new Resend(key);
-    const res = await resend.emails.send({
-      from,
-      to: recipients,
-      subject,
-      html,
-      reply_to: replyTo,
-      attachments,
-    });
-    if (res?.error) {
-      const resObj = { success: false, provider: 'resend', error: res.error.message || JSON.stringify(res.error), messageId: null };
-      await writeLog(resObj);
-      return resObj;
-    }
-    const resObj = { success: true, provider: 'resend', messageId: res?.data?.id || null, error: null };
-    await writeLog(resObj);
-    return resObj;
-  } catch (err) {
-    const resObj = { success: false, provider: 'resend', error: err?.message || 'Resend request failed', messageId: null };
-    await writeLog(resObj);
-    return resObj;
-  }
+  return await sendViaResend();
 };

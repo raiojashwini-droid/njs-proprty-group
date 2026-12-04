@@ -6,11 +6,12 @@ import { ApiError } from '../utils/ApiError.js';
 import {
   buildEmailHeader,
   buildEmailFooter,
+  escapeHtml,
   getFrontendBaseUrl,
   getResend,
   handleUnconfiguredOrFailedEmail,
 } from './emailService.js';
-import { getActiveEmailProvider, maskSensitiveLinks } from './emailProvider.js';
+import { sendViaProvider } from './emailProvider.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
 import { STORAGE_ROOT } from '../utils/fileStorage.js';
@@ -436,6 +437,34 @@ export async function getStageTemplate(stageKey) {
   return prisma.emailTemplate.create({ data: def });
 }
 
+export async function wrapCustomerEmailHtml(bodyHtml, useClientWelcomeChrome = false) {
+  if (useClientWelcomeChrome) {
+    const [signatureHtml, footerLogosHtml] = await Promise.all([
+      renderSignatureBlockHtml(),
+      Promise.resolve(renderWelcomeFooterLogosHtml()),
+    ]);
+    return `
+      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+        ${renderWelcomeHeaderHtml('NJS Property Group')}
+        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
+          ${bodyHtml}
+          ${signatureHtml}
+          ${footerLogosHtml}
+        </div>
+      </div>
+    `;
+  }
+  return `
+    <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+      ${buildEmailHeader('NJS PROPERTY GROUP')}
+      <div style="padding:26px;color:#1e293b;font-size:14px;line-height:1.6;">
+        ${bodyHtml}
+      </div>
+      ${buildEmailFooter()}
+    </div>
+  `;
+}
+
 async function dispatchCustomerStageEmail({
   to,
   subject,
@@ -454,67 +483,37 @@ async function dispatchCustomerStageEmail({
     return { sent: false, deduplicated: true, emailLogId: existingLog.id };
   }
 
-  let wrappedHtml;
-  if (useClientWelcomeChrome) {
-    const [signatureHtml, footerLogosHtml] = await Promise.all([
-      renderSignatureBlockHtml(),
-      Promise.resolve(renderWelcomeFooterLogosHtml()),
-    ]);
-    wrappedHtml = `
-      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-        ${renderWelcomeHeaderHtml('NJS Property Group')}
-        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
-          ${bodyHtml}
-          ${signatureHtml}
-          ${footerLogosHtml}
-        </div>
-      </div>
-    `;
-  } else {
-    wrappedHtml = `
-      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
-        ${buildEmailHeader('NJS PROPERTY GROUP')}
-        <div style="padding:26px;color:#1e293b;font-size:14px;line-height:1.6;">
-          ${bodyHtml}
-        </div>
-        ${buildEmailFooter()}
-      </div>
-    `;
-  }
+  const wrappedHtml = await wrapCustomerEmailHtml(bodyHtml, useClientWelcomeChrome);
 
-  const resend = getResend();
   const from = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
-  const maskedHtml = maskSensitiveLinks(wrappedHtml);
-  const provider = getActiveEmailProvider();
+  const sendRes = await sendViaProvider({
+    from,
+    to,
+    subject,
+    html: wrappedHtml,
+    replyTo: replyTo || undefined,
+    attachments: attachments.length > 0 ? attachments : undefined,
+    jobId,
+    leadId,
+    templateKey,
+    recipientRole: 'CUSTOMER',
+    dedupeKey,
+  });
 
-  if (!resend) {
+  if (!sendRes?.success) {
     await handleUnconfiguredOrFailedEmail({
       to,
       subject,
       html: wrappedHtml,
       jobId,
-      isUnconfigured: true,
-    });
-    await prisma.emailLog.create({
-      data: {
-        jobId,
-        leadId,
-        recipientEmail: to,
-        recipientRole: 'CUSTOMER',
-        templateKey,
-        dedupeKey,
-        status: 'FAILED',
-        provider,
-        subject,
-        htmlBody: maskedHtml,
-        errorMessage: warningMessage
-          ? `${warningMessage} | RESEND_API_KEY missing or invalid`
-          : 'RESEND_API_KEY missing or invalid',
-      },
+      isUnconfigured: sendRes?.provider === 'not_configured',
+      error: warningMessage ? `${warningMessage} | ${sendRes?.error || 'Email delivery failed'}` : sendRes?.error,
     });
     return {
       sent: false,
-      loggedFallback: true,
+      loggedFallback: sendRes?.provider === 'not_configured',
+      error: sendRes?.error || 'Email delivery failed',
+      emailLogId: sendRes?.emailLogId || null,
       attachmentsCount: attachments.length,
       subject,
       html: wrappedHtml,
@@ -522,71 +521,15 @@ async function dispatchCustomerStageEmail({
     };
   }
 
-  try {
-    const resp = await resend.emails.send({
-      from,
-      to: [to],
-      subject,
-      html: wrappedHtml,
-      ...(replyTo ? { replyTo } : {}),
-      ...(attachments.length > 0 ? { attachments } : {}),
-    });
-    await prisma.emailLog.create({
-      data: {
-        jobId,
-        leadId,
-        recipientEmail: to,
-        recipientRole: 'CUSTOMER',
-        templateKey,
-        dedupeKey,
-        status: 'SENT',
-        provider,
-        providerId: resp?.data?.id || null,
-        subject,
-        htmlBody: maskedHtml,
-        errorMessage: warningMessage || null,
-      },
-    });
-    return {
-      sent: true,
-      providerId: resp?.data?.id || null,
-      attachmentsCount: attachments.length,
-      subject,
-      html: wrappedHtml,
-      warning: warningMessage,
-    };
-  } catch (err) {
-    await handleUnconfiguredOrFailedEmail({
-      to,
-      subject,
-      html: wrappedHtml,
-      jobId,
-      error: err.message,
-    });
-    await prisma.emailLog.create({
-      data: {
-        jobId,
-        leadId,
-        recipientEmail: to,
-        recipientRole: 'CUSTOMER',
-        templateKey,
-        dedupeKey,
-        status: 'FAILED',
-        provider,
-        subject,
-        htmlBody: maskedHtml,
-        errorMessage: warningMessage ? `${warningMessage} | ${err.message}` : err.message,
-      },
-    });
-    return {
-      sent: false,
-      error: err.message,
-      attachmentsCount: attachments.length,
-      subject,
-      html: wrappedHtml,
-      warning: warningMessage,
-    };
-  }
+  return {
+    sent: true,
+    providerId: sendRes?.messageId || null,
+    emailLogId: sendRes?.emailLogId || null,
+    attachmentsCount: attachments.length,
+    subject,
+    html: wrappedHtml,
+    warning: warningMessage,
+  };
 }
 
 export async function renderWelcomeEmailForService({
@@ -776,6 +719,106 @@ export async function sendStage1WelcomeEmail({ lead, force = false, manualServic
 }
 
 /**
+ * Single unified renderer for Stage 2 Quote Issued Email AND SendQuoteModal Preview.
+ * Guarantees Preview HTML === Sent Email HTML === EmailLog.htmlBody.
+ */
+export async function renderStage2QuoteEmail({
+  quote = null,
+  clientName = 'Client',
+  propertyAddress = 'Subject Property',
+  serviceType = 'RICS Home Survey',
+  quoteLink = '',
+  vatStatus = null,
+  baseFee = null,
+  discount = 0,
+  vatAmount = null,
+  totalAmount = null,
+  isLsdSource = false,
+  lsdEstimate = null,
+  templateOverride = null,
+} = {}) {
+  const company = vatStatus ? { vatStatus } : await getCompanyConfig();
+  const resolvedTotal =
+    totalAmount !== null && totalAmount !== undefined
+      ? Number(totalAmount)
+      : quote?.totalAmount !== null && quote?.totalAmount !== undefined
+      ? Number(quote.totalAmount)
+      : 0;
+  const resolvedBase =
+    baseFee !== null && baseFee !== undefined
+      ? Number(baseFee)
+      : quote?.baseFee !== null && quote?.baseFee !== undefined
+      ? Number(quote.baseFee)
+      : null;
+  const resolvedVat =
+    vatAmount !== null && vatAmount !== undefined
+      ? Number(vatAmount)
+      : quote?.vatAmount !== null && quote?.vatAmount !== undefined
+      ? Number(quote.vatAmount)
+      : null;
+  const resolvedDiscount = Number(discount || 0);
+  const feeStr = `£${resolvedTotal.toFixed(2)}`;
+  const vatLabel = company.vatStatus === 'REGISTERED' ? 'inc. 20% UK VAT' : 'VAT not applicable';
+  const safeAddress = String(propertyAddress || 'Subject Property').trim();
+  const safeService = String(serviceType || 'RICS Home Survey').trim();
+  const safeName = String(clientName || 'Client').trim();
+  const safeLink = quoteLink || `${getFrontendBaseUrl()}/customer/my-quotations`;
+
+  const tpl = templateOverride || (await getStageTemplate('STAGE_2_QUOTE_ISSUED'));
+  const vars = {
+    customerName: safeName,
+    propertyAddress: safeAddress,
+    service: safeService,
+    fee: feeStr,
+    link: safeLink,
+  };
+
+  const subject = renderTemplateStrict(tpl.subject, vars);
+  let bodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
+
+  const breakdownRows = [
+    resolvedBase !== null
+      ? `<tr><td style="padding:4px 0;color:#64748b;">Base Survey Fee (ex. VAT)</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#0f172a;">£${resolvedBase.toFixed(2)}</td></tr>`
+      : '',
+    resolvedDiscount > 0
+      ? `<tr><td style="padding:4px 0;color:#059669;">Promotional Discount</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#059669;">-£${resolvedDiscount.toFixed(2)}</td></tr>`
+      : '',
+    resolvedVat !== null && company.vatStatus === 'REGISTERED'
+      ? `<tr><td style="padding:4px 0;color:#64748b;">UK VAT (20%)</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#0f172a;">£${resolvedVat.toFixed(2)}</td></tr>`
+      : '',
+    `<tr><td style="padding:8px 0 0;border-top:1px solid #cbd5e1;font-weight:700;color:#0B1F4D;">Total Fixed Fee (${escapeHtml(vatLabel)})</td><td style="padding:8px 0 0;border-top:1px solid #cbd5e1;text-align:right;font-weight:800;font-size:16px;color:#059669;">${feeStr}</td></tr>`,
+  ]
+    .filter(Boolean)
+    .join('');
+
+  const lsdNote =
+    isLsdSource && lsdEstimate
+      ? `<p style="margin:10px 0 0;font-size:11px;color:#64748b;">Reference: Initial Local Surveyors Direct (LSD ESTIMATE) guide figure was ${escapeHtml(String(lsdEstimate))}.</p>`
+      : '';
+
+  const feeSummaryCard = `
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin:16px 0;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px;">
+        ${breakdownRows}
+      </table>
+      ${lsdNote}
+    </div>
+  `;
+
+  bodyHtml = `${bodyHtml}${feeSummaryCard}`;
+  const html = await wrapCustomerEmailHtml(bodyHtml, false);
+
+  return {
+    subject,
+    bodyHtml,
+    html,
+    attachments: [],
+    totalAmount: resolvedTotal,
+    vatLabel,
+  };
+}
+
+/**
  * Stage 2: Quote Issued (Customer ONLY, stored fee + secure portal link)
  */
 export async function sendStage2QuoteIssuedEmail({
@@ -786,32 +829,34 @@ export async function sendStage2QuoteIssuedEmail({
   serviceType,
   quoteLink,
   isExplicitResend = false,
+  isLsdSource = false,
+  lsdEstimate = null,
 }) {
   if (!to || !quote) return { skipped: true, reason: 'Missing quote or recipient' };
   if (quote.isHistorical && !isExplicitResend) return { skipped: true, reason: 'Historical import suppressed' };
 
-  const tpl = await getStageTemplate('STAGE_2_QUOTE_ISSUED');
-  const vars = {
-    customerName: clientName || 'Client',
+  const rendered = await renderStage2QuoteEmail({
+    quote,
+    clientName: clientName || 'Client',
     propertyAddress: propertyAddress || 'Subject Property',
-    service: serviceType || 'RICS Home Survey',
-    fee: `£${Number(quote.totalAmount).toFixed(2)}`,
-    link: quoteLink,
-  };
+    serviceType: serviceType || 'RICS Home Survey',
+    quoteLink,
+    isLsdSource,
+    lsdEstimate,
+  });
 
-  const subject = renderTemplateStrict(tpl.subject, vars);
-  const bodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
   const dedupeKey = isExplicitResend
     ? `STAGE_2_QUOTE_ISSUED:quote:${quote.id}:resend:${Date.now()}`
     : `STAGE_2_QUOTE_ISSUED:quote:${quote.id}`;
 
   return dispatchCustomerStageEmail({
     to,
-    subject,
-    bodyHtml,
+    subject: rendered.subject,
+    bodyHtml: rendered.bodyHtml,
     templateKey: 'STAGE_2_QUOTE_ISSUED',
     dedupeKey,
     jobId: quote.jobId || null,
     leadId: quote.leadId || null,
+    attachments: rendered.attachments,
   });
 }

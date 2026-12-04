@@ -1,3 +1,4 @@
+import fs from 'fs';
 import crypto from 'crypto';
 import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
@@ -11,7 +12,7 @@ import {
   generateAndStoreSignedTermsPdf,
   renderTermsFromTemplate,
 } from '../../services/termsTemplateService.js';
-import { buildDocumentDownloadUrl } from '../../utils/fileStorage.js';
+import { buildDocumentDownloadUrl, resolveStoragePath } from '../../utils/fileStorage.js';
 import { logActivity, recordTermsView } from '../../services/activityService.js';
 import { getCompanyConfig } from '../../config/companyConfig.js';
 import {
@@ -374,6 +375,7 @@ export const executeDigitalSignature = async (req, res, next) => {
     // Generate and store signed PDF as Document (type: SIGNED_TERMS, visibleToCustomer: true)
     let signedPdfUrl = null;
     let signedDocumentId = null;
+    let signedTermsAttachment = null;
     if (updatedTerm) {
       await logActivity({
         jobId: updatedTerm.jobId,
@@ -397,6 +399,15 @@ export const executeDigitalSignature = async (req, res, next) => {
         });
         signedPdfUrl = pdfRes.downloadUrl;
         signedDocumentId = pdfRes.document?.id || null;
+        if (pdfRes.document?.storagePath) {
+          const fullPdfPath = resolveStoragePath(pdfRes.document.storagePath);
+          if (fullPdfPath && fs.existsSync(fullPdfPath)) {
+            signedTermsAttachment = {
+              filename: pdfRes.document.originalName || `Signed_Terms_${updatedTerm.reference || finalTermId}.pdf`,
+              content: fs.readFileSync(fullPdfPath),
+            };
+          }
+        }
       } catch (pdfErr) {
         console.error('[Signed Terms PDF generation error]:', pdfErr.message);
       }
@@ -445,28 +456,33 @@ export const executeDigitalSignature = async (req, res, next) => {
             tamperAuditHash,
             totalFee: agreedFee,
             signedPdfUrl,
+            attachments: signedTermsAttachment ? [signedTermsAttachment] : [],
+            jobId: finalJobId,
+            dedupeKey,
           });
           emailSent = Boolean(emailRes?.success);
           emailError = emailRes?.error || null;
 
-          await prisma.emailLog
-            .create({
-              data: {
-                jobId: finalJobId,
-                recipientEmail,
-                recipientRole: 'CUSTOMER',
-                templateKey: 'TERMS_SIGNED',
-                dedupeKey,
-                status: emailSent ? 'SENT' : 'FAILED',
-                provider: emailRes?.provider || 'resend',
-                subject: emailRes?.subject || `Terms accepted and signed: ${resolvedProperty} — NJS Property Group`,
-                htmlBody: emailRes?.html || '<p>Terms accepted and signed</p>',
-                errorMessage: emailError || null,
-              },
-            })
-            .catch((logErr) => {
-              if (logErr?.code === 'P2002') deduplicated = true;
-            });
+          if (!emailRes?.emailLogId) {
+            await prisma.emailLog
+              .create({
+                data: {
+                  jobId: finalJobId,
+                  recipientEmail,
+                  recipientRole: 'CUSTOMER',
+                  templateKey: 'TERMS_SIGNED',
+                  dedupeKey,
+                  status: emailSent ? 'SENT' : 'FAILED',
+                  provider: emailRes?.provider || 'resend',
+                  subject: emailRes?.subject || `Terms accepted and signed: ${resolvedProperty} — NJS Property Group`,
+                  htmlBody: emailRes?.html || '<p>Terms accepted and signed</p>',
+                  errorMessage: emailError || null,
+                },
+              })
+              .catch((logErr) => {
+                if (logErr?.code === 'P2002') deduplicated = true;
+              });
+          }
         }
 
         if (!deduplicated) {

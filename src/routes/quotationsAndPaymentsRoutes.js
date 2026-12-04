@@ -5,6 +5,7 @@ import {
   getOutstandingInvoices,
   sendOutstandingReminders,
   getQuotationsAndPaymentsMetrics,
+  previewQuoteEmail,
   createQuote,
   updateQuote,
   updateQuoteStatus,
@@ -42,6 +43,7 @@ router.get('/invoices', getInvoicesList);
 router.get('/invoices/outstanding', getOutstandingInvoices);
 router.post('/invoices/send-reminders', sendOutstandingReminders);
 router.get('/metrics', getQuotationsAndPaymentsMetrics);
+router.post('/quotes/preview', previewQuoteEmail);
 router.post('/quotes', createQuote);
 router.post('/quote', createQuote);
 router.put('/quotes/:id', updateQuote);

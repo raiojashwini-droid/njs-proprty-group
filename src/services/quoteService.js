@@ -5,7 +5,7 @@ import { logActivity } from './activityService.js';
 import { sendPortalActivationEmail } from './emailService.js';
 import { sendStage2QuoteIssuedEmail } from './twoStageEmailService.js';
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
-import { generateQuoteReference } from '../utils/references.js';
+import { generateQuoteReference, generateLeadReference } from '../utils/references.js';
 
 /**
  * Single source of truth for issuing quotations in the system.
@@ -21,36 +21,84 @@ export const issueQuote = async ({
   inclusions,
   validUntil: customValidUntil,
   issuedBy,
+  clientEmail: fallbackEmail,
+  clientName: fallbackName,
+  clientPhone: fallbackPhone,
+  propertyAddress: fallbackAddress,
 }) => {
   const rawLeadId = leadId !== undefined && leadId !== null ? String(leadId).trim() : '';
   const rawJobId = jobId !== undefined && jobId !== null ? String(jobId).trim() : '';
+  const cleanFallbackEmail = fallbackEmail ? String(fallbackEmail).toLowerCase().trim() : '';
 
-  if (!rawLeadId && !rawJobId) {
-    throw ApiError.badRequest('Quote must be linked to a valid leadId or jobId.');
+  if (!rawLeadId && !rawJobId && !cleanFallbackEmail) {
+    throw ApiError.badRequest('Quote must be linked to a valid leadId, jobId, or client email.');
   }
 
-  // 1. Fetch Lead or Job by numeric ID or reference string (e.g. NJS-2026-5894)
+  // 1. Fetch Lead or Job by numeric ID, prefixed ID (LEAD-123 / JOB-123), reference string, or email fallback
   let lead = null;
   let job = null;
 
   if (rawLeadId) {
-    const numLeadId = /^\d+$/.test(rawLeadId) ? parseInt(rawLeadId, 10) : null;
+    const strippedLeadNum = rawLeadId.replace(/^LEAD-/i, '');
+    const numLeadId = /^\d+$/.test(strippedLeadNum) ? parseInt(strippedLeadNum, 10) : null;
     lead = numLeadId
       ? await prisma.lead.findUnique({ where: { id: numLeadId } })
       : await prisma.lead.findUnique({ where: { reference: rawLeadId } });
+    if (!lead && !rawJobId) {
+      job = await prisma.job.findUnique({ where: { reference: rawLeadId } });
+    }
   }
   if (rawJobId) {
-    const numJobId = /^\d+$/.test(rawJobId) ? parseInt(rawJobId, 10) : null;
+    const strippedJobNum = rawJobId.replace(/^JOB-/i, '');
+    const numJobId = /^\d+$/.test(strippedJobNum) ? parseInt(strippedJobNum, 10) : null;
     job = numJobId
       ? await prisma.job.findUnique({ where: { id: numJobId } })
       : await prisma.job.findUnique({ where: { reference: rawJobId } });
+  }
+
+  if (!lead && !job && cleanFallbackEmail && cleanFallbackEmail.includes('@')) {
+    lead = await prisma.lead.findFirst({
+      where: { clientEmail: cleanFallbackEmail },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!lead) {
+      job = await prisma.job.findFirst({
+        where: { clientEmail: cleanFallbackEmail },
+        orderBy: { createdAt: 'desc' },
+      });
+    }
+    if (!lead && !job) {
+      const contact = await prisma.contact.findFirst({
+        where: { email: cleanFallbackEmail },
+        orderBy: { updatedAt: 'desc' },
+      });
+      const resolvedName = (fallbackName || contact?.name || cleanFallbackEmail.split('@')[0] || 'Valued Client').trim();
+      const resolvedPhone = (fallbackPhone || contact?.phone || '').trim() || null;
+      const resolvedAddress = (fallbackAddress || 'Subject Property').trim();
+      const leadRef = await generateLeadReference('NJS');
+      lead = await prisma.lead.create({
+        data: {
+          reference: leadRef,
+          clientName: resolvedName,
+          clientEmail: cleanFallbackEmail,
+          clientPhone: resolvedPhone,
+          propertyAddress: resolvedAddress,
+          postcode: 'N/A',
+          serviceType: (serviceType || 'RICS Level 2 Home Survey').trim(),
+          source: 'Direct',
+          status: 'NEW',
+        },
+      });
+    }
   }
 
   const parsedLeadId = lead?.id || null;
   const parsedJobId = job?.id || null;
 
   if (!lead && !job) {
-    throw ApiError.notFound('Associated Lead or Job record not found in the database.');
+    throw ApiError.notFound(
+      'Could not find the lead or job in the database. Please refresh the page and ensure the client has a valid email address.'
+    );
   }
 
   // Extract client and property information strictly from DB record
@@ -217,6 +265,14 @@ export const issueQuote = async ({
     const frontendBase = (process.env.CLIENT_URL || process.env.FRONTEND_URL || 'http://localhost:5175').split(',')[0];
     const targetQuoteLink = `${frontendBase}/customer/my-quotations?quoteRef=${encodeURIComponent(newQuote.reference)}&leadId=${parsedLeadId || ''}&jobId=${parsedJobId || ''}`;
 
+    const lsdSourceData =
+      parsedLeadId && lead?.source === 'Local Surveyors Direct'
+        ? await prisma.leadSourceData.findUnique({
+            where: { leadId: parsedLeadId },
+            select: { lsdEstimate: true, lsdEstimate2: true },
+          }).catch(() => null)
+        : null;
+
     const emailRes = await sendStage2QuoteIssuedEmail({
       quote: newQuote,
       to: clientEmail,
@@ -224,6 +280,8 @@ export const issueQuote = async ({
       propertyAddress,
       serviceType: targetSurveyType,
       quoteLink: targetQuoteLink,
+      isLsdSource: lead?.source === 'Local Surveyors Direct',
+      lsdEstimate: lsdSourceData?.lsdEstimate || lsdSourceData?.lsdEstimate2 || null,
     });
     emailSent = Boolean(emailRes?.sent || emailRes?.loggedFallback);
     emailError = emailRes?.error || null;

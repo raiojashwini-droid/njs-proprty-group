@@ -5,10 +5,9 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import {
   buildEmailHeader,
   buildEmailFooter,
-  getResend,
   handleUnconfiguredOrFailedEmail,
 } from '../services/emailService.js';
-import { getActiveEmailProvider } from '../services/emailProvider.js';
+import { getActiveEmailProvider, sendViaProvider } from '../services/emailProvider.js';
 import { logActivity, getTimelineForJob } from '../services/activityService.js';
 
 const inlinePatchSchema = z
@@ -557,36 +556,28 @@ async function handlePaymentEmail(req, res, next, isReminder) {
       ${buildEmailFooter()}
     `;
 
-    let emailResult = { sent: false };
-    const resend = getResend();
-    if (!resend) {
+    const templateKey = isReminder ? 'PAYMENT_REMINDER' : 'PAYMENT_REQUEST';
+    const sendRes = await sendViaProvider({
+      from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
+      to: job.clientEmail,
+      subject,
+      html,
+      jobId,
+      templateKey,
+      recipientRole: 'CUSTOMER',
+    });
+
+    let emailResult = { sent: Boolean(sendRes?.success), id: sendRes?.messageId || null };
+    if (!sendRes?.success) {
       await handleUnconfiguredOrFailedEmail({
         to: job.clientEmail,
         subject,
         html,
         jobId,
-        templateKey: isReminder ? 'PAYMENT_REMINDER' : 'PAYMENT_REQUEST',
-        reason: 'Email provider not configured',
+        templateKey,
+        isUnconfigured: sendRes?.provider === 'not_configured',
+        error: sendRes?.error || 'Email provider not configured',
       });
-    } else {
-      try {
-        const sent = await resend.emails.send({
-          from: process.env.EMAIL_FROM || 'NJS Property Group <noreply@njspropertygroup.com>',
-          to: job.clientEmail,
-          subject,
-          html,
-        });
-        emailResult = { sent: true, id: sent?.data?.id || null };
-      } catch (err) {
-        await handleUnconfiguredOrFailedEmail({
-          to: job.clientEmail,
-          subject,
-          html,
-          jobId,
-          templateKey: isReminder ? 'PAYMENT_REMINDER' : 'PAYMENT_REQUEST',
-          reason: err.message,
-        });
-      }
     }
 
     if (isReminder) {
