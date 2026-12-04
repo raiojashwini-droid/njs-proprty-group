@@ -19,15 +19,29 @@ export const getCustomerReports = async (req, res, next) => {
         ...getCustomerOwnerFilter(req.user),
         stage: 'COMPLETE',
         qaApprovedAt: { not: null },
-        reportVersions: {
-          some: {
-            status: 'RELEASED',
-            document: {
-              visibleToCustomer: true,
-              type: 'REPORT_FINAL',
+        OR: [
+          {
+            reportVersions: {
+              some: {
+                status: 'RELEASED',
+                document: {
+                  visibleToCustomer: true,
+                  type: 'REPORT_FINAL',
+                  deletedAt: null,
+                },
+              },
             },
           },
-        },
+          {
+            documents: {
+              some: {
+                visibleToCustomer: true,
+                type: 'REPORT_FINAL',
+                deletedAt: null,
+              },
+            },
+          },
+        ],
       },
       select: {
         id: true,
@@ -61,13 +75,23 @@ export const getCustomerReports = async (req, res, next) => {
           orderBy: { version: 'desc' },
           take: 1,
         },
+        documents: {
+          where: {
+            visibleToCustomer: true,
+            type: 'REPORT_FINAL',
+            deletedAt: null,
+          },
+          select: { id: true, originalName: true, size: true, createdAt: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
       },
       orderBy: { createdAt: 'desc' },
     });
 
     const reports = rawReports.map((r) => {
       const releasedVersion = r.reportVersions?.[0] || null;
-      const doc = releasedVersion?.document || null;
+      const doc = releasedVersion?.document || r.documents?.[0] || null;
       return {
         id: r.id,
         reference: r.reference,

@@ -451,6 +451,43 @@ export const uploadAndSendReport = async (req, res, next) => {
       },
     });
 
+    if (docRecord) {
+      const existingRv = await prisma.reportVersion.findFirst({
+        where: { jobId: existing.id, documentId: docRecord.id },
+        orderBy: { version: 'desc' },
+      });
+      if (existingRv) {
+        await prisma.reportVersion.update({
+          where: { id: existingRv.id },
+          data: {
+            status: 'RELEASED',
+            reviewedById: req.user.id,
+            reviewedAt: existingRv.reviewedAt || now,
+            releasedAt: now,
+          },
+        });
+      } else {
+        const latestRv = await prisma.reportVersion.findFirst({
+          where: { jobId: existing.id },
+          orderBy: { version: 'desc' },
+          select: { version: true },
+        });
+        const nextVersion = (latestRv?.version || 0) + 1;
+        await prisma.reportVersion.create({
+          data: {
+            jobId: existing.id,
+            version: nextVersion,
+            documentId: docRecord.id,
+            status: 'RELEASED',
+            submittedById: existing.surveyorId || req.user.id,
+            reviewedById: req.user.id,
+            reviewedAt: now,
+            releasedAt: now,
+          },
+        });
+      }
+    }
+
     await prisma.auditLog.create({
       data: {
         jobId: job.id,
