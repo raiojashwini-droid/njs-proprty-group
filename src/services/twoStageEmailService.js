@@ -25,6 +25,15 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const WELCOME_TEMPLATES_DIR = path.resolve(__dirname, '../templates/emails/welcome');
 export const PROTECTED_ATTACHMENTS_DIR = path.join(STORAGE_ROOT, 'email-attachments');
+export const BUNDLED_SAMPLE_REPORTS_DIR = path.resolve(__dirname, '../../assets/sample-reports');
+
+const BUNDLED_SAMPLE_REPORT_MAP = {
+  'level-2': { file: 'level-2-sample-report.pdf', originalName: 'NJS_Level_2_Sample_Report.pdf' },
+  'level-3': { file: 'level-3-sample-report.pdf', originalName: 'NJS_Level_3_Sample_Report.pdf' },
+  damp: { file: 'damp-survey-sample-report.pdf', originalName: 'NJS_Damp_Survey_Sample_Report.pdf' },
+  defect: { file: 'defect-report-sample-report.pdf', originalName: 'NJS_Defect_Report_Sample_Report.pdf' },
+  snagging: { file: 'snagging-survey-sample-report.pdf', originalName: 'NJS_Snagging_Survey_Sample_Report.pdf' },
+};
 
 const loadWelcomeHtmlFile = (filename) => {
   const filePath = path.join(WELCOME_TEMPLATES_DIR, filename);
@@ -371,6 +380,18 @@ export async function loadServiceAttachmentsAsync(serviceNameOrSlug) {
     }
   } catch {
     // DB unavailable
+  }
+
+  // Fallback to bundled client sample reports when ephemeral storage lacks the uploaded file
+  if (loaded.length === 0 && BUNDLED_SAMPLE_REPORT_MAP[slug]) {
+    const bundled = BUNDLED_SAMPLE_REPORT_MAP[slug];
+    const bundledPath = path.join(BUNDLED_SAMPLE_REPORTS_DIR, bundled.file);
+    if (fs.existsSync(bundledPath)) {
+      loaded.push({
+        filename: bundled.originalName,
+        content: fs.readFileSync(bundledPath),
+      });
+    }
   }
 
   return loaded;
