@@ -1,7 +1,8 @@
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
-import { sendInspectionBookedEmail, sendReportReadyEmail, sendPostInspectionUpdateEmail } from '../services/emailService.js';
+import { sendInspectionBookedEmail, sendReportReadyEmail, sendPostInspectionUpdateEmail, sendInspectionWentAheadEmail } from '../services/emailService.js';
+import { logActivity } from '../services/activityService.js';
 import { clearHistoryCache } from '../services/dashboardHistoryService.js';
 import { runBookingReminderScan } from '../services/bookingReminderJob.js';
 import { getEligibleSurveyors } from '../services/availabilityService.js';
@@ -954,6 +955,100 @@ export const allocateSurveyorToJob = async (req, res, next) => {
       res,
       { job: updatedJob, surveyor: { id: chosen.id, name: chosen.name, email: chosen.email }, mode, reasoning },
       'Surveyor allocated'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const confirmInspectionWentAhead = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const numericId = parseInt(id, 10);
+    const job = await prisma.job.findFirst({
+      where: !Number.isNaN(numericId) && String(numericId) === String(id)
+        ? { id: numericId }
+        : { reference: String(id) },
+      include: {
+        surveyor: { select: { id: true, name: true, email: true } },
+      },
+    });
+    if (!job) throw ApiError.notFound('Survey job not found');
+
+    const preInspectionStages = ['QUOTE_ACCEPTED', 'TERMS_SIGNED', 'PAID', 'BOOKED'];
+    let updatedJob = job;
+    if (preInspectionStages.includes(job.stage)) {
+      updatedJob = await prisma.job.update({
+        where: { id: job.id },
+        data: { stage: 'INSPECTED' },
+      });
+      clearHistoryCache();
+    }
+
+    let emailSent = false;
+    let emailError = null;
+    const clientEmail = job.clientEmail || updatedJob.clientEmail;
+    if (clientEmail && clientEmail.includes('@')) {
+      const emailRes = await sendInspectionWentAheadEmail({
+        to: clientEmail,
+        clientName: job.clientName || 'Valued Client',
+        jobRef: job.reference,
+        propertyAddress: job.propertyAddress || 'Subject Property',
+        surveyType: job.serviceType || 'RICS Property Survey',
+        surveyorName: job.surveyor?.name || req.user?.name || 'Assigned Chartered Surveyor',
+        jobId: job.id,
+      }).catch((e) => ({ success: false, error: e.message }));
+      emailSent = Boolean(emailRes?.success);
+      emailError = emailRes?.error || null;
+    }
+
+    let notificationCreated = false;
+    let targetUserId = job.clientId || null;
+    if (!targetUserId && clientEmail && clientEmail.includes('@')) {
+      const targetUser = await prisma.user.findFirst({
+        where: { email: clientEmail.toLowerCase().trim() },
+        select: { id: true },
+      });
+      if (targetUser) targetUserId = targetUser.id;
+    }
+    if (targetUserId) {
+      await prisma.notification.create({
+        data: {
+          userId: targetUserId,
+          role: 'CUSTOMER',
+          title: `Inspection Went Ahead — ${job.reference}`,
+          desc: 'The inspection went ahead and the report will be with you within 4-5 working days.',
+          type: 'inspection',
+          link: '/customer/track-my-survey',
+        },
+      }).catch(() => {});
+      notificationCreated = true;
+    }
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: job.id,
+        userId: req.user.id,
+        action: 'INSPECTION_WENT_AHEAD_CONFIRMED',
+        details: `Inspection went ahead confirmed by ${req.user?.name || 'Admin'} (emailSent=${emailSent}, notificationCreated=${notificationCreated})`,
+      },
+    }).catch(() => {});
+
+    await logActivity({
+      jobId: job.id,
+      actorType: 'ADMIN',
+      actorId: req.user?.id,
+      eventType: 'INSPECTION_WENT_AHEAD_CONFIRMED',
+      summary: 'Inspection went ahead confirmed; client notified (4-5 working days for report).',
+      metadata: { emailSent, notificationCreated },
+    }).catch(() => {});
+
+    return ApiResponse.success(
+      res,
+      { job: updatedJob, emailSent, emailError, notificationCreated },
+      emailSent
+        ? 'Inspection confirmed and client notified via email & portal notification.'
+        : 'Inspection confirmed and client notification logged.'
     );
   } catch (error) {
     next(error);
