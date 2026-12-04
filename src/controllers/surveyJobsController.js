@@ -2,6 +2,7 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendInspectionBookedEmail, sendReportReadyEmail, sendPostInspectionUpdateEmail, sendInspectionWentAheadEmail } from '../services/emailService.js';
+import { dispatchAutomatedEventEmail } from '../services/emailAutomationService.js';
 import { logActivity } from '../services/activityService.js';
 import { clearHistoryCache } from '../services/dashboardHistoryService.js';
 import { runBookingReminderScan } from '../services/bookingReminderJob.js';
@@ -525,6 +526,43 @@ export const updateJobStage = async (req, res, next) => {
       } catch (err) {
         console.error('[sendReportReadyEmail] error:', err.message);
         stageEmailError = err.message;
+      }
+    }
+
+    // Dispatch stage email for all other stage transitions (Quote, Accepted, Terms Signed, Paid, Booked, QA Review)
+    const stageEventMap = {
+      QUOTE_ISSUED: 'QUOTE_ISSUED',
+      QUOTE_ACCEPTED: 'QUOTE_ACCEPTED',
+      TERMS_SIGNED: 'TERMS_SIGNED',
+      PAID: 'PAYMENT_RECEIVED',
+      BOOKED: 'APPOINTMENT_CONFIRMED',
+      QA_REVIEW: 'REPORT_BEING_PREPARED',
+    };
+    const mappedEventKey = stageEventMap[targetStage];
+    if (mappedEventKey && targetStage !== job.stage) {
+      try {
+        const clientEmail = job.clientEmail || updated.clientEmail;
+        if (clientEmail && clientEmail.includes('@')) {
+          const dayKey = new Date().toISOString().slice(0, 10);
+          const autoRes = await dispatchAutomatedEventEmail({
+            eventKey: mappedEventKey,
+            to: clientEmail,
+            jobId: job.id,
+            dedupeKey: `STAGE_${targetStage}_job_${job.id}_${dayKey}`,
+            context: {
+              reference: job.reference || updated.reference,
+              clientName: job.clientName || updated.clientName || 'Valued Client',
+              propertyAddress: job.propertyAddress || updated.propertyAddress || 'Subject Property',
+              postcode: job.postcode || updated.postcode || '',
+              serviceType: job.serviceType || updated.serviceType || 'RICS Property Survey',
+              inspectionDate: updated.inspectionDate ? new Date(updated.inspectionDate).toLocaleDateString('en-GB') : 'TBC',
+              inspectionTime: updated.inspectionTime || '09:00 - 11:00',
+            },
+          });
+          if (autoRes?.success || autoRes?.sent) stageEmailSent = true;
+        }
+      } catch (err) {
+        console.error('[stageEmail] error:', err.message);
       }
     }
 
