@@ -181,9 +181,9 @@ export const markLeadViewed = async (req, res, next) => {
     const lead = existing.viewedAt
       ? existing
       : await prisma.lead.update({
-          where: { id },
-          data: { viewedAt: new Date(), viewedById: req.user.id },
-        });
+        where: { id },
+        data: { viewedAt: new Date(), viewedById: req.user.id },
+      });
     return ApiResponse.success(res, { lead });
   } catch (error) {
     return next(error);
@@ -626,7 +626,7 @@ export const ingestLsdLead = async (req, res, next) => {
             errorMessage: String(procErr.message || 'Processing error').slice(0, 2000),
           },
         })
-        .catch(() => {});
+        .catch(() => { });
 
       return ApiResponse.success(
         res,
@@ -1009,16 +1009,16 @@ export const getClientFile = async (req, res, next) => {
     const [user, emailContact] = await Promise.all([
       resolvedEmail
         ? prisma.user.findUnique({
-            where: { email: resolvedEmail },
-            select: { id: true, name: true, email: true, phone: true, status: true },
-          })
+          where: { email: resolvedEmail },
+          select: { id: true, name: true, email: true, phone: true, status: true },
+        })
         : Promise.resolve(null),
       !primaryJob?.contact && resolvedEmail
         ? prisma.contact.findFirst({
-            where: { email: resolvedEmail },
-            orderBy: { updatedAt: 'desc' },
-            select: { id: true, name: true, email: true, phone: true },
-          })
+          where: { email: resolvedEmail },
+          orderBy: { updatedAt: 'desc' },
+          select: { id: true, name: true, email: true, phone: true },
+        })
         : Promise.resolve(null),
     ]);
 
@@ -1051,29 +1051,29 @@ export const getClientFile = async (req, res, next) => {
         : Promise.resolve([]),
       jobIds.length || user?.id
         ? prisma.message.findMany({
-            where: {
-              OR: [
-                ...(jobIds.length ? [{ jobId: { in: jobIds } }] : []),
-                ...(user?.id ? [{ senderId: user.id }] : []),
-              ],
-            },
-            orderBy: { createdAt: 'desc' },
-            take: 50,
-          })
+          where: {
+            OR: [
+              ...(jobIds.length ? [{ jobId: { in: jobIds } }] : []),
+              ...(user?.id ? [{ senderId: user.id }] : []),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 50,
+        })
         : Promise.resolve([]),
       emailLogOr.length
         ? prisma.emailLog.findMany({
-            where: { OR: emailLogOr },
-            orderBy: { sentAt: 'desc' },
-            take: 100,
-          })
+          where: { OR: emailLogOr },
+          orderBy: { sentAt: 'desc' },
+          take: 100,
+        })
         : Promise.resolve([]),
       logOr.length
         ? prisma.activityEvent.findMany({
-            where: { OR: logOr },
-            orderBy: { createdAt: 'desc' },
-            take: 200,
-          })
+          where: { OR: logOr },
+          orderBy: { createdAt: 'desc' },
+          take: 200,
+        })
         : Promise.resolve([]),
     ]);
 
@@ -1208,7 +1208,7 @@ export const archiveClientRecord = async (req, res, next) => {
       type: 'CLIENT_ARCHIVED',
       title: 'Client Archived',
       summary: `Client record (${cleanEmail || `Lead #${leadIds[0] || jobIds[0]}`}) archived by ${req.user?.name || req.user?.email || 'Admin'}.`,
-    }).catch(() => {});
+    }).catch(() => { });
 
     return ApiResponse.success(
       res,
@@ -1406,7 +1406,7 @@ export const updateClientDetails = async (req, res, next) => {
       type: 'CLIENT_DETAILS_UPDATED',
       title: 'Client Details Updated',
       summary: `Client details amended by ${req.user?.name || req.user?.email || 'Admin'}.`,
-    }).catch(() => {});
+    }).catch(() => { });
 
     return ApiResponse.success(
       res,
