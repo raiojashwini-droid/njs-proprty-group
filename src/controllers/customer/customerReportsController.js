@@ -27,7 +27,6 @@ export const getCustomerReports = async (req, res, next) => {
                 document: {
                   visibleToCustomer: true,
                   type: 'REPORT_FINAL',
-                  deletedAt: null,
                 },
               },
             },
@@ -37,7 +36,6 @@ export const getCustomerReports = async (req, res, next) => {
               some: {
                 visibleToCustomer: true,
                 type: 'REPORT_FINAL',
-                deletedAt: null,
               },
             },
           },
@@ -79,7 +77,6 @@ export const getCustomerReports = async (req, res, next) => {
           where: {
             visibleToCustomer: true,
             type: 'REPORT_FINAL',
-            deletedAt: null,
           },
           select: { id: true, originalName: true, size: true, createdAt: true },
           orderBy: { createdAt: 'desc' },
