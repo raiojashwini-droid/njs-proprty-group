@@ -167,9 +167,14 @@ export const getJobFile = async (req, res, next) => {
       }),
       prisma.emailLog.findMany({
         where: {
-          OR: [{ jobId }, ...(job.leadId ? [{ leadId: job.leadId }] : [])],
+          OR: [
+            { jobId },
+            ...(job.leadId ? [{ leadId: job.leadId }] : []),
+            ...(job.clientEmail ? [{ recipientEmail: job.clientEmail.toLowerCase().trim() }] : []),
+          ],
         },
         orderBy: { sentAt: 'desc' },
+        take: 100,
       }),
     ]);
 

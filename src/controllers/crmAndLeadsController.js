@@ -845,7 +845,7 @@ export const getClientFile = async (req, res, next) => {
     };
     const jobInclude = {
       surveyor: { select: { id: true, name: true } },
-      primaryContact: { select: { id: true, name: true, email: true, phone: true } },
+      contact: { select: { id: true, name: true, email: true, phone: true } },
       quotes: {
         where: { deletedAt: null },
         orderBy: { createdAt: 'desc' },
@@ -958,7 +958,7 @@ export const getClientFile = async (req, res, next) => {
             select: { id: true, name: true, email: true, phone: true, status: true },
           })
         : Promise.resolve(null),
-      !primaryJob?.primaryContact && resolvedEmail
+      !primaryJob?.contact && resolvedEmail
         ? prisma.contact.findFirst({
             where: { email: resolvedEmail },
             orderBy: { updatedAt: 'desc' },
@@ -968,7 +968,7 @@ export const getClientFile = async (req, res, next) => {
     ]);
 
     const matchedContact =
-      primaryJob?.primaryContact ||
+      primaryJob?.contact ||
       (emailContact && (!targetClientName || emailContact.name?.trim().toLowerCase() === targetClientName)
         ? emailContact
         : null);
@@ -980,7 +980,14 @@ export const getClientFile = async (req, res, next) => {
     if (leadIds.length) logOr.push({ leadId: { in: leadIds } });
     if (jobIds.length) logOr.push({ jobId: { in: jobIds } });
 
-    const [callLogs, complaints, messages] = await Promise.all([
+    const finalEmail = resolvedEmail || primaryJob?.clientEmail || primaryLead?.clientEmail || '';
+    const emailLogOr = [
+      ...(jobIds.length ? [{ jobId: { in: jobIds } }] : []),
+      ...(leadIds.length ? [{ leadId: { in: leadIds } }] : []),
+      ...(finalEmail ? [{ recipientEmail: finalEmail }] : []),
+    ];
+
+    const [callLogs, complaints, messages, emailLogs, rawActivityEvents] = await Promise.all([
       logOr.length
         ? prisma.callLog.findMany({ where: { OR: logOr }, orderBy: { callTime: 'desc' } })
         : Promise.resolve([]),
@@ -999,6 +1006,20 @@ export const getClientFile = async (req, res, next) => {
             take: 50,
           })
         : Promise.resolve([]),
+      emailLogOr.length
+        ? prisma.emailLog.findMany({
+            where: { OR: emailLogOr },
+            orderBy: { sentAt: 'desc' },
+            take: 100,
+          })
+        : Promise.resolve([]),
+      logOr.length
+        ? prisma.activityEvent.findMany({
+            where: { OR: logOr },
+            orderBy: { createdAt: 'desc' },
+            take: 200,
+          })
+        : Promise.resolve([]),
     ]);
 
     const quoteMap = new Map();
@@ -1015,7 +1036,6 @@ export const getClientFile = async (req, res, next) => {
     }
 
     const primaryQuote = [...quoteMap.values()][0] || null;
-    const finalEmail = resolvedEmail || primaryJob?.clientEmail || primaryLead?.clientEmail || '';
     const emailLocalPart = finalEmail && finalEmail.includes('@') ? finalEmail.split('@')[0] : '';
     const cleanName = (val) => {
       const s = String(val || '').trim();
@@ -1051,6 +1071,8 @@ export const getClientFile = async (req, res, next) => {
       callLogs,
       complaints,
       messages,
+      emails: emailLogs,
+      activityTimeline: rawActivityEvents,
       documents: jobs.flatMap((j) => j.documents || []),
     });
   } catch (error) {
