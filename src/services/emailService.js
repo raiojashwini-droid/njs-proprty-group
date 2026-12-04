@@ -1756,6 +1756,90 @@ export const sendPostInspectionUpdateEmail = async ({
 };
 
 /**
+ * Dispatch "Confirm Inspection Went Ahead" Email (exact client wording)
+ */
+export const sendInspectionWentAheadEmail = async ({
+  to,
+  clientName,
+  jobRef,
+  propertyAddress,
+  surveyType,
+  surveyorName,
+  jobId = null,
+}) => {
+  const formattedClientName = capitalizeName(clientName);
+  const subject = `Inspection Confirmed: ${propertyAddress || jobRef} — NJS Property Group`;
+  const frontendBase = getFrontendBaseUrl();
+  const trackUrl = `${frontendBase}/customer/track-my-survey`;
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
+      ${buildEmailHeader('NJS PROPERTY GROUP — INSPECTION CONFIRMED', 'Survey Inspection Completed')}
+      <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Inspection Went Ahead</h2>
+        <p>Dear ${escapeHtml(formattedClientName)},</p>
+        <p><strong>The inspection went ahead and the report will be with you within 4-5 working days.</strong></p>
+        <p>Property: <strong>${escapeHtml(propertyAddress || 'your property')}</strong> (${escapeHtml(jobRef || '')})<br/>
+        Survey Type: ${escapeHtml(surveyType || 'RICS Property Survey')}<br/>
+        Surveyor: ${escapeHtml(surveyorName || 'Assigned Chartered Surveyor')}</p>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${trackUrl}" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13.5px;">Track Live Survey Progress &rarr;</a>
+        </div>
+      </div>
+      ${buildEmailFooter()}
+    </div>
+  `;
+
+  const resend = getResend();
+  if (!resend || !to || !to.includes('@')) {
+    return await handleUnconfiguredOrFailedEmail({
+      to,
+      subject,
+      html,
+      isUnconfigured: !resend,
+      error: !to || !to.includes('@') ? 'Invalid recipient email' : undefined,
+      jobId,
+    });
+  }
+
+  try {
+    const response = await resend.emails.send({
+      from: SENDER_EMAIL,
+      to: [to],
+      subject,
+      html,
+    });
+
+    if (response?.error) {
+      return await handleUnconfiguredOrFailedEmail({
+        to,
+        subject,
+        html,
+        error: response.error.message || String(response.error),
+        jobId,
+      });
+    }
+
+    return {
+      success: true,
+      emailSent: true,
+      messageId: response?.data?.id || response?.id,
+      error: null,
+      provider: 'resend_live',
+      simulated: false,
+    };
+  } catch (err) {
+    return await handleUnconfiguredOrFailedEmail({
+      to,
+      subject,
+      html,
+      error: err?.message || String(err),
+      jobId,
+    });
+  }
+};
+
+/**
  * Dispatch Unbooked Survey Booking Reminder Email (max 2 reminders)
  */
 export const sendBookingReminderEmail = async ({
