@@ -12,6 +12,7 @@ import { sendPortalActivationEmail, sendPasswordResetEmail } from '../services/e
 import { sendViaProvider } from '../services/emailProvider.js';
 import { clearLoginLockoutForEmail } from '../middlewares/rateLimiter.js';
 import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
+import { getCompanyConfig } from '../config/companyConfig.js';
 import {
   encryptSecret,
   decryptSecret,
@@ -73,11 +74,25 @@ const generateAndSendEmailOtp = async (user, ipAddress = null) => {
     },
   });
 
-  const recipients = [user.email];
+  let primaryEmail = String(user.email || '').trim().toLowerCase();
+  if (user.role === 'ADMIN') {
+    const cfg = await getCompanyConfig().catch(() => null);
+    const adminOtpEmail = String(process.env.ADMIN_2FA_OTP_EMAIL || cfg?.emailInfo || '').trim().toLowerCase();
+    if (adminOtpEmail && adminOtpEmail.includes('@')) {
+      primaryEmail = adminOtpEmail;
+    }
+  }
+
+  const recipients = [primaryEmail];
   const copyEmail = String(process.env.TWO_FA_OTP_COPY_EMAIL || '').trim().toLowerCase();
-  if (copyEmail && copyEmail.includes('@') && copyEmail !== String(user.email).toLowerCase()) {
+  if (copyEmail && copyEmail.includes('@') && copyEmail !== primaryEmail) {
     recipients.push(copyEmail);
   }
+
+  const accountLine =
+    user.role === 'ADMIN' && primaryEmail !== String(user.email || '').trim().toLowerCase()
+      ? `<p style="color:#334155;font-size:13px;">Admin Account: <strong>${user.email}</strong></p>`
+      : '';
 
   await sendViaProvider({
     from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
@@ -87,6 +102,7 @@ const generateAndSendEmailOtp = async (user, ipAddress = null) => {
       `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">`,
       `<h2 style="color:#0B1F4D;margin-top:0;">Two-Factor Login Verification</h2>`,
       `<p>Hello ${user.name || 'Team Member'},</p>`,
+      accountLine,
       `<p>Use the 6-digit verification code below to complete your sign-in to NJS Property Group:</p>`,
       `<div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0B1F4D;background:#F1F5F9;padding:14px 20px;border-radius:8px;text-align:center;margin:18px 0;">${otp}</div>`,
       `<p style="color:#475569;font-size:13px;">This code expires in 10 minutes and can only be used once. If you did not attempt to sign in, please reset your password immediately.</p>`,
@@ -101,11 +117,11 @@ const generateAndSendEmailOtp = async (user, ipAddress = null) => {
   await recordAuthAudit({
     userId: user.id,
     action: 'TWO_FACTOR_EMAIL_OTP_SENT',
-    details: `Email OTP dispatched to ${user.email}`,
+    details: `Email OTP dispatched to ${primaryEmail} for ${user.email}`,
     ipAddress,
   });
 
-  return { expiresInMinutes: 10 };
+  return { expiresInMinutes: 10, targetEmail: primaryEmail };
 };
 
 const verifyEmailOtpForUser = async (user, rawCode) => {
@@ -371,8 +387,10 @@ export const login = async (req, res, next) => {
       const backupCode = req.body?.backupCode;
       const twoFactorMethod = user.twoFactorMethod || 'TOTP';
       if (!totpCode && !emailOtp && !backupCode) {
+        let otpTargetEmail = user.email;
         if (twoFactorMethod === 'EMAIL') {
-          await generateAndSendEmailOtp(user, ipAddress).catch(() => {});
+          const otpInfo = await generateAndSendEmailOtp(user, ipAddress).catch(() => null);
+          if (otpInfo?.targetEmail) otpTargetEmail = otpInfo.targetEmail;
         }
         const pendingToken = signAccessToken(user, { twoFactorVerified: false });
         return res.status(403).json({
@@ -396,7 +414,7 @@ export const login = async (req, res, next) => {
           },
           message:
             twoFactorMethod === 'EMAIL'
-              ? `A 6-digit verification code has been sent to ${user.email}.`
+              ? `A 6-digit verification code has been sent to ${otpTargetEmail}.`
               : 'Two-factor authentication code is required.',
           errors: [],
         });
@@ -883,11 +901,11 @@ export const sendTwoFactorEmailOtp = async (req, res, next) => {
       throw ApiError.forbidden('Staff access required.');
     }
     const ipAddress = getClientIp(req);
-    const { expiresInMinutes } = await generateAndSendEmailOtp(user, ipAddress);
+    const { expiresInMinutes, targetEmail } = await generateAndSendEmailOtp(user, ipAddress);
     return ApiResponse.success(
       res,
-      { sent: true, email: user.email, expiresInMinutes },
-      `Verification code sent to ${user.email}.`
+      { sent: true, email: targetEmail, expiresInMinutes },
+      `Verification code sent to ${targetEmail}.`
     );
   } catch (error) {
     next(error);
