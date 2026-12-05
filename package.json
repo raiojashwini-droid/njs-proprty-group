@@ -8,7 +8,7 @@
     "dev": "nodemon src/server.js",
     "build": "prisma generate",
     "postinstall": "prisma generate",
-    "start": "prisma migrate deploy && node src/server.js",
+    "start": "node scripts/migrate-deploy.js && node src/server.js",
     "test": "node scripts/check_migrations.js && vitest run",
     "check:migrations": "node scripts/check_migrations.js",
     "test:flow": "node tests/e2e_flow.js",
