@@ -35,7 +35,7 @@ export const recordEmailFailure = async ({ to, subject, error, jobId = null, use
       data: {
         role: 'ADMIN',
         title: `Email delivery failed to ${recipient}`,
-        desc: `Subject: "${subject || 'System Notification'}". Reason: ${error || 'RESEND_API_KEY missing or invalid'}`,
+        desc: `Subject: "${subject || 'System Notification'}". Reason: ${error || 'Email provider not configured'}`,
         type: 'alert',
         read: false,
       },
@@ -46,7 +46,7 @@ export const recordEmailFailure = async ({ to, subject, error, jobId = null, use
           jobId: jobId ? parseInt(jobId, 10) : undefined,
           userId: userId ? parseInt(userId, 10) : undefined,
           action: 'EMAIL_DELIVERY_FAILED',
-          details: JSON.stringify({ to: recipient, subject, error: error || 'RESEND_API_KEY missing or invalid' }),
+          details: JSON.stringify({ to: recipient, subject, error: error || 'Email provider not configured' }),
         },
       });
     }
@@ -69,7 +69,7 @@ export const handleUnconfiguredOrFailedEmail = async ({
 }) => {
   const isDev = (process.env.NODE_ENV || 'development') === 'development';
   const recipient = Array.isArray(to) ? to.join(', ') : (to || 'Unknown');
-  const errMessage = error || (isUnconfigured ? 'RESEND_API_KEY missing or invalid' : 'Email delivery failed');
+  const errMessage = error || (isUnconfigured ? 'Email provider not configured' : 'Email delivery failed');
 
   if (isDev) {
     console.log('\n========== [EMAIL SERVICE SIMULATED (NOT SENT)] ==========');
@@ -87,7 +87,7 @@ export const handleUnconfiguredOrFailedEmail = async ({
     success: false,
     emailSent: false,
     messageId: null,
-    provider: isUnconfigured ? 'not_configured' : 'resend_error',
+    provider: isUnconfigured ? 'not_configured' : 'email_error',
     error: errMessage,
     simulated: true,
   };

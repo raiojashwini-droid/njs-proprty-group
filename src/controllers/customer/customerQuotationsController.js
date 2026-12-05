@@ -227,12 +227,15 @@ export const acceptCustomerQuotation = async (req, res, next) => {
     const clientName = req.user?.name || quote.job?.clientName || quote.lead?.clientName || userName || 'Valued Client';
     const recipientEmail = userEmail || req.user?.email || quote.job?.clientEmail || quote.lead?.clientEmail;
     const clientPhone = quote.job?.clientPhone || quote.lead?.clientPhone || null;
-    const propertyAddress = quote.job?.propertyAddress || quote.lead?.propertyAddress;
-    const postcode = quote.job?.postcode || quote.lead?.postcode;
+    const bodyAddress = String(req.body?.propertyAddress || '').trim();
+    const bodyPostcode = String(req.body?.postcode || '').trim().toUpperCase();
+    const propertyAddress = bodyAddress || quote.job?.propertyAddress || quote.lead?.propertyAddress || '';
+    const rawPostcode = bodyPostcode || quote.job?.postcode || quote.lead?.postcode || '';
+    const postcode = rawPostcode && rawPostcode !== 'N/A' ? rawPostcode : '';
     const serviceType = quote.job?.serviceType || quote.lead?.serviceType || 'RICS Level 2 Home Survey (Homebuyer)';
     const totalFee = Number(quote.totalAmount || 0);
 
-    if (!propertyAddress || !postcode) {
+    if (!propertyAddress || propertyAddress === 'Subject Property' || !postcode) {
       throw ApiError.badRequest('Property address and postcode are required to accept this quotation.');
     }
 
@@ -254,11 +257,15 @@ export const acceptCustomerQuotation = async (req, res, next) => {
         },
       });
 
-      // Advance lead status to CONVERTED
+      // Advance lead status to CONVERTED and persist customer-supplied address/postcode if provided
       if (leadTargetId) {
         await tx.lead.update({
           where: { id: leadTargetId },
-          data: { status: 'CONVERTED' },
+          data: {
+            status: 'CONVERTED',
+            ...(bodyAddress ? { propertyAddress: bodyAddress } : {}),
+            ...(bodyPostcode ? { postcode: bodyPostcode } : {}),
+          },
         });
       }
 

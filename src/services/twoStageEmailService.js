@@ -8,7 +8,6 @@ import {
   buildEmailFooter,
   escapeHtml,
   getFrontendBaseUrl,
-  getResend,
   handleUnconfiguredOrFailedEmail,
 } from './emailService.js';
 import { sendViaProvider } from './emailProvider.js';
@@ -238,17 +237,10 @@ export const DEFAULT_STAGE_TEMPLATES = {
   STAGE_2_QUOTE_ISSUED: {
     stageKey: 'STAGE_2_QUOTE_ISSUED',
     name: 'Stage 2 — Quote Issued (With Fee & Portal Link)',
-    subject: 'Your Survey Quotation: {{service}} — {{propertyAddress}}',
+    subject: 'Official RICS Home Survey Quotation — {{propertyAddress}}',
     enabled: true,
     bodyHtml: `<p>Dear {{customerName}},</p>
-<p>We have now reviewed your request for <strong>{{propertyAddress}}</strong> ({{service}}) and confirmed our price is <strong>{{fee}}</strong> (including VAT where applicable).</p>
-<p><strong>What happens next:</strong></p>
-<ol>
-  <li>Review your quotation and terms of engagement via the secure link below.</li>
-  <li>Accept the quote, e-sign our Terms of Engagement, and complete payment by bank transfer.</li>
-  <li>We will confirm your inspection appointment with your assigned surveyor.</li>
-</ol>
-<p style="text-align:center;margin:24px 0;"><a href="{{link}}" style="background:#2563EB;color:#ffffff;padding:12px 24px;border-radius:8px;text-decoration:none;font-weight:bold;">Review &amp; Accept Your Quote</a></p>`,
+<p>Thank you for your enquiry. We are pleased to provide your formal quotation for an independent <strong>{{service}}</strong> at <strong>{{propertyAddress}}</strong>.</p>`,
   },
   STAGE_3_QUOTE_REMINDER: {
     stageKey: 'STAGE_3_QUOTE_REMINDER',
@@ -737,7 +729,11 @@ export async function renderStage2QuoteEmail({
   lsdEstimate = null,
   templateOverride = null,
 } = {}) {
-  const company = vatStatus ? { vatStatus } : await getCompanyConfig();
+  const loadedCompany = await getCompanyConfig().catch(() => ({}));
+  const company = {
+    ...loadedCompany,
+    ...(vatStatus ? { vatStatus } : {}),
+  };
   const resolvedTotal =
     totalAmount !== null && totalAmount !== undefined
       ? Number(totalAmount)
@@ -763,6 +759,7 @@ export async function renderStage2QuoteEmail({
   const safeService = String(serviceType || 'RICS Home Survey').trim();
   const safeName = String(clientName || 'Client').trim();
   const safeLink = quoteLink || `${getFrontendBaseUrl()}/customer/my-quotations`;
+  const companyPhone = company.telephoneDisplay || company.phoneMain || process.env.COMPANY_PHONE_DISPLAY || '';
 
   const tpl = templateOverride || (await getStageTemplate('STAGE_2_QUOTE_ISSUED'));
   const vars = {
@@ -774,38 +771,93 @@ export async function renderStage2QuoteEmail({
   };
 
   const subject = renderTemplateStrict(tpl.subject, vars);
-  let bodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
 
-  const breakdownRows = [
+  const isAlreadyValuation = safeService.toLowerCase().includes('valuation');
+  const combinedTotal = resolvedTotal + 120;
+  const netDisplay =
     resolvedBase !== null
-      ? `<tr><td style="padding:4px 0;color:#64748b;">Base Survey Fee (ex. VAT)</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#0f172a;">£${resolvedBase.toFixed(2)}</td></tr>`
-      : '',
-    resolvedDiscount > 0
-      ? `<tr><td style="padding:4px 0;color:#059669;">Promotional Discount</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#059669;">-£${resolvedDiscount.toFixed(2)}</td></tr>`
-      : '',
-    resolvedVat !== null && company.vatStatus === 'REGISTERED'
-      ? `<tr><td style="padding:4px 0;color:#64748b;">UK VAT (20%)</td><td style="padding:4px 0;text-align:right;font-weight:600;color:#0f172a;">£${resolvedVat.toFixed(2)}</td></tr>`
-      : '',
-    `<tr><td style="padding:8px 0 0;border-top:1px solid #cbd5e1;font-weight:700;color:#0B1F4D;">Total Fixed Fee (${escapeHtml(vatLabel)})</td><td style="padding:8px 0 0;border-top:1px solid #cbd5e1;text-align:right;font-weight:800;font-size:16px;color:#059669;">${feeStr}</td></tr>`,
-  ]
-    .filter(Boolean)
-    .join('');
+      ? `Net: £${Math.max(0, resolvedBase - resolvedDiscount).toFixed(2)}${resolvedVat !== null && company.vatStatus === 'REGISTERED' ? ` + VAT @ 20%: £${resolvedVat.toFixed(2)}` : ''}${resolvedDiscount > 0 ? ` (Discount: -£${resolvedDiscount.toFixed(2)})` : ''}`
+      : escapeHtml(vatLabel);
 
   const lsdNote =
     isLsdSource && lsdEstimate
-      ? `<p style="margin:10px 0 0;font-size:11px;color:#64748b;">Reference: Initial Local Surveyors Direct (LSD ESTIMATE) guide figure was ${escapeHtml(String(lsdEstimate))}.</p>`
+      ? `<p style="margin:8px 0 0;font-size:11px;color:#64748b;">Reference: Initial Local Surveyors Direct (LSD ESTIMATE) guide figure was ${escapeHtml(String(lsdEstimate))}.</p>`
       : '';
 
-  const feeSummaryCard = `
-    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin:16px 0;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px;">
-        ${breakdownRows}
-      </table>
+  const combinedUpsellHtml = !isAlreadyValuation
+    ? `
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:12px;padding:14px 16px;margin:16px 0;font-size:13px;color:#334155;">
+        <strong>Need a formal Market Valuation too?</strong> We can provide a combined <strong>${escapeHtml(safeService)}</strong> and <strong>RICS Red Book Valuation</strong> for <strong>£${combinedTotal.toFixed(2)}</strong>.
+      </div>
+    `
+    : '';
+
+  const bodyHtml = `
+    <div style="background:#0B1F4D;color:#ffffff;border-radius:14px;padding:22px 20px;text-align:center;margin-bottom:20px;">
+      <div style="display:inline-block;padding:4px 12px;border-radius:999px;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.25);font-size:10px;font-weight:800;letter-spacing:0.08em;color:#fde68a;text-transform:uppercase;">
+        RICS REGULATED CHARTERED SURVEYORS
+      </div>
+      <h2 style="margin:12px 0 8px;font-size:20px;line-height:1.3;font-weight:800;color:#ffffff;">
+        Here is your official home survey quotation
+      </h2>
+      <div style="font-size:12px;color:#e2e8f0;">
+        <strong>Excellent</strong> <span style="color:#10b981;font-size:14px;">★★★★★</span> 4.9 / 5.0 based on verified client reviews
+      </div>
+    </div>
+
+    <p style="margin:0 0 12px;color:#1e293b;font-size:14px;">Dear ${escapeHtml(safeName)},</p>
+    <p style="margin:0 0 14px;color:#334155;font-size:14px;line-height:1.6;">
+      Thank you for your enquiry. We are pleased to provide your formal quotation for an independent <strong>${escapeHtml(safeService)}</strong> at:
+    </p>
+
+    <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:11px 14px;margin:0 0 16px;font-size:13px;font-weight:700;color:#0B1F4D;">
+      📍 ${escapeHtml(safeAddress)}
+    </div>
+
+    <div style="background:#ecfdf5;border:1.5px solid #a7f3d0;border-radius:14px;padding:18px 16px;text-align:center;margin:16px 0;">
+      <div style="font-size:11px;font-weight:800;letter-spacing:0.06em;color:#065f46;text-transform:uppercase;">
+        TOTAL FIXED QUOTATION FEE (${escapeHtml(vatLabel.toUpperCase())})
+      </div>
+      <div style="font-size:32px;font-weight:900;color:#047857;margin:6px 0 4px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;">
+        ${feeStr}
+      </div>
+      <div style="font-size:12px;color:#065f46;font-weight:600;">
+        ${netDisplay}
+      </div>
       ${lsdNote}
+    </div>
+
+    ${combinedUpsellHtml}
+
+    <div style="margin:18px 0;">
+      <div style="font-size:11px;font-weight:800;letter-spacing:0.06em;color:#0B1F4D;text-transform:uppercase;margin-bottom:10px;">
+        WHAT IS INCLUDED IN YOUR SURVEY SERVICE
+      </div>
+      <ul style="margin:0;padding-left:18px;color:#334155;font-size:13px;line-height:1.75;">
+        <li>Comprehensive physical on-site inspection by an accredited RICS surveyor</li>
+        <li>Detailed condition rating for all visible roof structures, walls, timbers, and joinery</li>
+        <li>Damp and moisture profiling using calibrated digital Protimeters</li>
+        <li>Color-coded Traffic-Light defect severity ratings (Condition 1, 2, and 3)</li>
+        <li>High-resolution photographic schedule of all identified issues</li>
+        <li>Professional surveyor commentary on maintenance risks &amp; remediation advice</li>
+        <li>Guidance on potential legal and building regulations questions for your conveyancer</li>
+      </ul>
+    </div>
+
+    <p style="text-align:center;margin:22px 0;">
+      <a href="${escapeHtml(safeLink)}" style="display:inline-block;background:#2563EB;color:#ffffff;padding:13px 26px;border-radius:10px;text-decoration:none;font-weight:800;font-size:14px;">
+        Review &amp; Accept Your Quote
+      </a>
+    </p>
+
+    <div style="background:#0B1F4D;color:#ffffff;border-radius:12px;padding:14px 16px;text-align:center;margin-top:18px;">
+      <div style="font-size:13px;font-weight:800;color:#fde68a;margin-bottom:4px;">Ready to book your survey date?</div>
+      <div style="font-size:12px;color:#e2e8f0;line-height:1.5;">
+        ${companyPhone ? `Call our survey coordinators directly on <strong>${escapeHtml(companyPhone)}</strong> or reply` : 'Reply'} to this email to confirm your preferred inspection date.
+      </div>
     </div>
   `;
 
-  bodyHtml = `${bodyHtml}${feeSummaryCard}`;
   const html = await wrapCustomerEmailHtml(bodyHtml, false);
 
   return {
