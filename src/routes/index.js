@@ -25,6 +25,7 @@ import bookingChangeRoutes from './bookingChangeRoutes.js';
 import propertyPulseRoutes from './propertyPulseRoutes.js';
 import { contactsRouter, propertiesRouter } from './crmEntitiesRoutes.js';
 import { handleEmailWebhook } from '../controllers/emailWebhookController.js';
+import gmailOauthRoutes from './gmailOauthRoutes.js';
 import { webhookRateLimiter } from '../middlewares/rateLimiter.js';
 
 const router = Router();
@@ -62,6 +63,9 @@ router.use('/auth', authRoutes);
 
 // Email Provider Webhook (signature verified + rate limited)
 router.post('/webhooks/email', webhookRateLimiter, handleEmailWebhook);
+
+// Gmail OAuth connect & callback helper
+router.use('/gmail', gmailOauthRoutes);
 
 // Sanitized Client Error Reporting (rate limited, no personal data)
 router.post('/client-errors', webhookRateLimiter, (req, res) => {

@@ -41,10 +41,17 @@ export function validateProductionEnv(targetEnv = process.env) {
   const emailProvider = String(targetEnv.EMAIL_PROVIDER || '').toLowerCase().trim();
   const hasResend = Boolean(targetEnv.RESEND_API_KEY && String(targetEnv.RESEND_API_KEY).startsWith('re_'));
   const hasSmtp = Boolean(targetEnv.SMTP_HOST && targetEnv.SMTP_USER && targetEnv.SMTP_PASS);
-  if (emailProvider === 'smtp' && !hasSmtp) {
+  const hasGmailApi = Boolean(
+    targetEnv.GMAIL_CLIENT_ID && targetEnv.GMAIL_CLIENT_SECRET && targetEnv.GMAIL_REFRESH_TOKEN
+  );
+  if (emailProvider === 'gmail_api' || emailProvider === 'gmail') {
+    if (!hasGmailApi) {
+      errors.push('EMAIL_PROVIDER=gmail_api requires GMAIL_CLIENT_ID, GMAIL_CLIENT_SECRET, and GMAIL_REFRESH_TOKEN.');
+    }
+  } else if (emailProvider === 'smtp' && !hasSmtp) {
     errors.push('EMAIL_PROVIDER=smtp requires SMTP_HOST, SMTP_USER, and SMTP_PASS.');
-  } else if (!hasResend && !hasSmtp) {
-    errors.push('Email provider is not configured (set RESEND_API_KEY or SMTP_HOST/SMTP_USER/SMTP_PASS).');
+  } else if (!hasResend && !hasSmtp && !hasGmailApi) {
+    errors.push('Email provider is not configured (set RESEND_API_KEY, SMTP_*, or GMAIL_*).');
   }
 
   if (
