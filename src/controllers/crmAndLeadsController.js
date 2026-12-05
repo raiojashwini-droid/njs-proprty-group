@@ -441,6 +441,7 @@ export const addInternalNote = async (req, res, next) => {
         data: {
           jobId: parsedJobId,
           authorId: req.user.id,
+          authorName: req.user?.name || req.user?.email || 'Admin',
           body: cleanTitle !== 'Internal Staff Note (Private)' ? `${cleanTitle}: ${cleanNote}` : cleanNote,
           visibleToCustomer: false,
         },
