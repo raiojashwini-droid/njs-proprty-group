@@ -164,6 +164,8 @@ model Lead {
   @@index([companyId], map: "leads_companyId_fkey")
   @@index([postcode])
   @@index([clientName])
+  @@index([clientEmail])
+  @@index([isHistorical, cancelled, stage])
   @@index([createdAt])
   @@index([source, createdAt])
   @@index([status, createdAt])

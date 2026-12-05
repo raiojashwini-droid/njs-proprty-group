@@ -27,9 +27,9 @@ function getOrCreateSmtpTransporter() {
     port,
     secure,
     family: 4,
-    connectionTimeout: 8000,
-    greetingTimeout: 8000,
-    socketTimeout: 15000,
+    connectionTimeout: 15000,
+    greetingTimeout: 15000,
+    socketTimeout: 120000,
     auth: user ? { user, pass } : undefined,
   });
   cachedTransporterKey = key;
@@ -223,7 +223,14 @@ export const sendViaProvider = async ({
     } catch (smtpErr) {
       const safeErr = smtpErr?.message || 'SMTP send failed';
       console.error('[emailProvider SMTP error]:', safeErr);
-      return await sendViaResend(safeErr);
+      const resendKey = (process.env.RESEND_API_KEY || '').trim();
+      const hasValidResendKey = Boolean(resendKey && resendKey.startsWith('re_') && resendKey.length >= 12);
+      if (hasValidResendKey) {
+        return await sendViaResend(safeErr);
+      }
+      const resObj = { success: false, provider: 'smtp', error: safeErr, messageId: null };
+      const emailLogId = await writeLog(resObj);
+      return { ...resObj, emailLogId };
     }
   }
 
