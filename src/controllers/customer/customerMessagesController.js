@@ -135,11 +135,45 @@ export const getMessageContacts = async (req, res, next) => {
     // Each contact has their own isolated thread: conv-user-${u.id}
     // Dynamic Activity Sorting: whoever messages moves to index 0 (top)!
     // ========================================================
+    const allConvMessages = await prisma.message.findMany({
+      where: {
+        OR: [
+          { conversationId: { startsWith: 'conv-user-' } },
+          { conversationId: { startsWith: 'conv-usr_' } },
+        ],
+      },
+      orderBy: { createdAt: 'desc' },
+      select: {
+        conversationId: true,
+        content: true,
+        createdAt: true,
+        readByAdmin: true,
+      },
+    });
+
+    const latestMsgByUserId = new Map();
+    const unreadCountByUserId = new Map();
+    for (const m of allConvMessages) {
+      const match = String(m.conversationId || '').match(/^conv-(?:user-|usr_)(\d+)$/);
+      if (!match) continue;
+      const uid = parseInt(match[1], 10);
+      if (!latestMsgByUserId.has(uid)) {
+        latestMsgByUserId.set(uid, m);
+      }
+      if (!m.readByAdmin) {
+        unreadCountByUserId.set(uid, (unreadCountByUserId.get(uid) || 0) + 1);
+      }
+    }
+    const messagedUserIds = Array.from(latestMsgByUserId.keys()).filter((id) => id !== currentUserId);
+
     const users = await prisma.user.findMany({
       where: {
         role: { in: ['CUSTOMER', 'SURVEYOR'] },
-        status: 'ACTIVE',
         id: { not: currentUserId }, // Exclude admin himself
+        OR: [
+          { status: 'ACTIVE' },
+          ...(messagedUserIds.length > 0 ? [{ id: { in: messagedUserIds } }] : []),
+        ],
       },
       select: {
         id: true,
@@ -164,6 +198,12 @@ export const getMessageContacts = async (req, res, next) => {
         uniqueUsersMap.set(key, u);
       } else {
         const existing = uniqueUsersMap.get(key);
+        const existingHasMsgs = latestMsgByUserId.has(existing.id);
+        const currentHasMsgs = latestMsgByUserId.has(u.id);
+        if (!existingHasMsgs && currentHasMsgs) {
+          uniqueUsersMap.set(key, u);
+          continue;
+        }
         const existingIsDemo = (existing.email || '').toLowerCase().includes('demo.com');
         const currentEmail = (u.email || '').toLowerCase();
         const currentIsDemo = currentEmail.includes('demo.com');
@@ -176,81 +216,60 @@ export const getMessageContacts = async (req, res, next) => {
     }
     const distinctUsers = Array.from(uniqueUsersMap.values());
 
-    const contactsWithActivity = await Promise.all(
-      distinctUsers.map(async (u) => {
-        const convId = `conv-user-${u.id}`;
+    const contactsWithActivity = distinctUsers.map((u) => {
+      const convId = `conv-user-${u.id}`;
+      const latestMsg = latestMsgByUserId.get(u.id) || null;
+      const unreadCount = unreadCountByUserId.get(u.id) || 0;
 
-        const [latestMsg, unreadCount] = await Promise.all([
-          prisma.message.findFirst({
-            where: {
-              OR: [
-                { conversationId: convId },
-                { conversationId: `conv-usr_${u.id}` },
-              ],
-            },
-            orderBy: { createdAt: 'desc' },
-          }),
-          prisma.message.count({
-            where: {
-              OR: [
-                { conversationId: convId },
-                { conversationId: `conv-usr_${u.id}` },
-              ],
-              readByAdmin: false,
-            },
-          }),
-        ]);
+      const nameParts = u.name.trim().split(/\s+/);
+      const initials =
+        nameParts.length >= 2
+          ? `${nameParts[0][0]}${nameParts[1][0]}`.toUpperCase()
+          : (u.name.slice(0, 2) || 'UK').toUpperCase();
 
-        const nameParts = u.name.trim().split(/\s+/);
-        const initials =
-          nameParts.length >= 2
-            ? `${nameParts[0][0]}${nameParts[1][0]}`.toUpperCase()
-            : (u.name.slice(0, 2) || 'UK').toUpperCase();
+      const roleTitle = u.role === 'SURVEYOR' ? 'RICS Surveyor' : 'Client';
+      const defaultSnippet =
+        u.role === 'SURVEYOR'
+          ? 'RICS survey protocol & inspection'
+          : 'Survey instruction & quote assistance';
 
-        const roleTitle = u.role === 'SURVEYOR' ? 'RICS Surveyor' : 'Client';
-        const defaultSnippet =
-          u.role === 'SURVEYOR'
-            ? 'RICS survey protocol & inspection'
-            : 'Survey instruction & quote assistance';
+      const lastMsgTime = latestMsg ? latestMsg.createdAt : u.createdAt;
+      const isMsgToday = new Date(lastMsgTime).toDateString() === new Date().toDateString();
+      const formattedMsgTime = isMsgToday
+        ? new Date(lastMsgTime).toLocaleTimeString('en-GB', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : 'Yesterday';
 
-        const lastMsgTime = latestMsg ? latestMsg.createdAt : u.createdAt;
-        const isMsgToday = new Date(lastMsgTime).toDateString() === new Date().toDateString();
-        const formattedMsgTime = isMsgToday
-          ? new Date(lastMsgTime).toLocaleTimeString('en-GB', {
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : 'Yesterday';
+      const isOnline = checkIsUserOnline(u.id, u.email);
+      const presenceLastSeen = getUserLastSeen(u.id, u.email);
+      const lastActiveDate = presenceLastSeen || lastMsgTime;
+      const isSeenToday = new Date(lastActiveDate).toDateString() === new Date().toDateString();
+      const formattedLastSeen = isSeenToday
+        ? new Date(lastActiveDate).toLocaleTimeString('en-GB', {
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : 'Yesterday';
 
-        const isOnline = checkIsUserOnline(u.id, u.email);
-        const presenceLastSeen = getUserLastSeen(u.id, u.email);
-        const lastActiveDate = presenceLastSeen || lastMsgTime;
-        const isSeenToday = new Date(lastActiveDate).toDateString() === new Date().toDateString();
-        const formattedLastSeen = isSeenToday
-          ? new Date(lastActiveDate).toLocaleTimeString('en-GB', {
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : 'Yesterday';
-
-        return {
-          id: convId,
-          userId: u.id,
-          name: u.name,
-          email: u.email,
-          role: u.role,
-          roleTitle,
-          avatar: initials,
-          lastMessage: latestMsg ? latestMsg.content : defaultSnippet,
-          time: formattedMsgTime,
-          lastSeen: formattedLastSeen,
-          lastMessageTime: lastMsgTime,
-          online: isOnline,
-          unread: unreadCount > 0,
-          unreadCount,
-        };
-      })
-    );
+      return {
+        id: convId,
+        userId: u.id,
+        name: u.name,
+        email: u.email,
+        role: u.role,
+        roleTitle,
+        avatar: initials,
+        lastMessage: latestMsg ? latestMsg.content : defaultSnippet,
+        time: formattedMsgTime,
+        lastSeen: formattedLastSeen,
+        lastMessageTime: lastMsgTime,
+        online: isOnline,
+        unread: unreadCount > 0,
+        unreadCount,
+      };
+    });
 
     // Dynamic Activity Sorting: newest activity on top ("jo message kare uska upr aa jay")
     contactsWithActivity.sort(
