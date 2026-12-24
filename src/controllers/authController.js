@@ -76,8 +76,7 @@ const generateAndSendEmailOtp = async (user, ipAddress = null) => {
 
   let primaryEmail = String(user.email || '').trim().toLowerCase();
   if (user.role === 'ADMIN') {
-    const cfg = await getCompanyConfig().catch(() => null);
-    const adminOtpEmail = String(process.env.ADMIN_2FA_OTP_EMAIL || cfg?.emailInfo || '').trim().toLowerCase();
+    const adminOtpEmail = String(process.env.ADMIN_2FA_OTP_EMAIL || '').trim().toLowerCase();
     if (adminOtpEmail && adminOtpEmail.includes('@')) {
       primaryEmail = adminOtpEmail;
     }
@@ -94,25 +93,28 @@ const generateAndSendEmailOtp = async (user, ipAddress = null) => {
       ? `<p style="color:#334155;font-size:13px;">Admin Account: <strong>${user.email}</strong></p>`
       : '';
 
-  await sendViaProvider({
-    from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
-    to: recipients,
-    subject: `Your NJS Property Group Verification Code: ${otp}`,
-    html: [
-      `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">`,
-      `<h2 style="color:#0B1F4D;margin-top:0;">Two-Factor Login Verification</h2>`,
-      `<p>Hello ${user.name || 'Team Member'},</p>`,
-      accountLine,
-      `<p>Use the 6-digit verification code below to complete your sign-in to NJS Property Group:</p>`,
-      `<div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0B1F4D;background:#F1F5F9;padding:14px 20px;border-radius:8px;text-align:center;margin:18px 0;">${otp}</div>`,
-      `<p style="color:#475569;font-size:13px;">This code expires in 10 minutes and can only be used once. If you did not attempt to sign in, please reset your password immediately.</p>`,
-      `</div>`,
-    ].join(''),
-    templateKey: 'TWO_FACTOR_EMAIL_OTP',
-    recipientRole: user.role,
-  }).catch((err) => {
+  try {
+    await sendViaProvider({
+      from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
+      to: recipients,
+      subject: `Your NJS Property Group Verification Code: ${otp}`,
+      html: [
+        `<div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;border:1px solid #e2e8f0;border-radius:12px;">`,
+        `<h2 style="color:#0B1F4D;margin-top:0;">Two-Factor Login Verification</h2>`,
+        `<p>Hello ${user.name || 'Team Member'},</p>`,
+        accountLine,
+        `<p>Use the 6-digit verification code below to complete your sign-in to NJS Property Group:</p>`,
+        `<div style="font-size:28px;font-weight:700;letter-spacing:6px;color:#0B1F4D;background:#F1F5F9;padding:14px 20px;border-radius:8px;text-align:center;margin:18px 0;">${otp}</div>`,
+        `<p style="color:#475569;font-size:13px;">This code expires in 10 minutes and can only be used once. If you did not attempt to sign in, please reset your password immediately.</p>`,
+        `</div>`,
+      ].join(''),
+      templateKey: 'TWO_FACTOR_EMAIL_OTP',
+      recipientRole: user.role,
+    });
+  } catch (err) {
     console.warn('[2FA Email OTP] Failed to send email:', err?.message || err);
-  });
+    throw ApiError.internal('Failed to send two-factor verification code email. Please try again or contact support.');
+  }
 
   await recordAuthAudit({
     userId: user.id,
@@ -128,7 +130,9 @@ const verifyEmailOtpForUser = async (user, rawCode) => {
   const cleanCode = String(rawCode || '').trim();
   if (!/^\d{6}$/.test(cleanCode)) return false;
   if (!user.twoFactorEmailOtpHash || !user.twoFactorEmailOtpExpiresAt) return false;
-  if (new Date(user.twoFactorEmailOtpExpiresAt).getTime() <= Date.now()) return false;
+  if (new Date(user.twoFactorEmailOtpExpiresAt).getTime() <= Date.now()) {
+    throw ApiError.unauthorized('Verification code has expired. Please request a new code.');
+  }
 
   const candidateHash = crypto.createHash('sha256').update(cleanCode).digest('hex');
   const storedBuf = Buffer.from(String(user.twoFactorEmailOtpHash), 'utf8');
@@ -218,7 +222,7 @@ export const register = async (req, res, next) => {
     const hashedPassword = await bcrypt.hash(cleanPassword, salt);
 
     const existingUser = await prisma.user.findUnique({
-      where: { email: cleanEmail },
+      where: { email_role: { email: cleanEmail, role: 'CUSTOMER' } },
     });
 
     const genericMsg = 'If this email can be registered, check your inbox';
@@ -296,12 +300,69 @@ export const login = async (req, res, next) => {
       throw ApiError.badRequest('Email and password are required');
     }
 
-    const user = await prisma.user.findUnique({
-      where: { email: cleanEmail },
-      include: { surveyorProfile: true },
-    });
+    const resolvePortalRole = (rawPortalRole) => {
+      if (!rawPortalRole) return null;
+      const pRole = String(rawPortalRole).toUpperCase().trim();
+      if (pRole === 'ADMIN' || pRole === 'SUPER_ADMIN') return 'ADMIN';
+      if (pRole === 'SURVEYOR') return 'SURVEYOR';
+      if (pRole === 'CUSTOMER' || pRole === 'CLIENT') return 'CUSTOMER';
+      return null;
+    };
+
+    const expectedRole = resolvePortalRole(portalRole);
+    let user = null;
+    let roleMismatchUser = null;
+
+    if (expectedRole) {
+      user = await prisma.user.findUnique({
+        where: { email_role: { email: cleanEmail, role: expectedRole } },
+        include: { surveyorProfile: true },
+      });
+      if (!user) {
+        roleMismatchUser = await prisma.user.findFirst({
+          where: { email: cleanEmail },
+          select: { id: true, role: true },
+        });
+      }
+    } else {
+      const candidates = await prisma.user.findMany({
+        where: { email: cleanEmail },
+        include: { surveyorProfile: true },
+      });
+      if (candidates.length === 1) {
+        user = candidates[0];
+      } else if (candidates.length > 1) {
+        const activeCandidates = candidates.filter((c) => c.status === 'ACTIVE');
+        const pool = activeCandidates.length > 0 ? activeCandidates : candidates;
+        for (const candidate of pool) {
+          if (await bcrypt.compare(cleanPassword, candidate.password)) {
+            user = candidate;
+            break;
+          }
+        }
+        if (!user) user = pool[0];
+      }
+    }
 
     const ipAddress = getClientIp(req);
+
+    if (!user && roleMismatchUser) {
+      if (expectedRole === 'ADMIN') {
+        throw ApiError.forbidden(
+          'Access Denied: This login portal is strictly reserved for NJS Operations & Administrative personnel. Customers please use the Client Portal, and Surveyors use the Surveyor Portal.'
+        );
+      }
+      if (expectedRole === 'SURVEYOR') {
+        throw ApiError.forbidden(
+          'Access Denied: This login portal is strictly reserved for RICS Field Surveyors. Customers please use the Client Portal, and Staff use the Admin Portal.'
+        );
+      }
+      if (expectedRole === 'CUSTOMER') {
+        throw ApiError.forbidden(
+          'Access Denied: This portal is strictly for Property Clients. Staff and surveyors please use the Staff Back-Office.'
+        );
+      }
+    }
 
     if (!user) {
       await recordAuthAudit({ action: 'LOGIN_FAILED', details: `Unknown email: ${cleanEmail}`, ipAddress });
@@ -367,7 +428,7 @@ export const login = async (req, res, next) => {
         ? await getEffectiveAdmin2faPolicy()
         : { policy: 'OFF', isProduction: false };
 
-    if (user.role === 'ADMIN' && admin2faPolicy !== 'OFF' && !user.twoFactorEnabled) {
+    if (user.role === 'ADMIN' && admin2faPolicy !== 'OFF' && (!user.twoFactorEnabled || user.twoFactorMethod !== 'EMAIL')) {
       await prisma.user.update({
         where: { id: user.id },
         data: {
@@ -385,11 +446,11 @@ export const login = async (req, res, next) => {
       const totpCode = req.body?.totpCode;
       const emailOtp = req.body?.emailOtp;
       const backupCode = req.body?.backupCode;
-      const twoFactorMethod = user.twoFactorMethod || 'TOTP';
+      const twoFactorMethod = user.role === 'ADMIN' ? 'EMAIL' : (user.twoFactorMethod || 'TOTP');
       if (!totpCode && !emailOtp && !backupCode) {
         let otpTargetEmail = user.email;
         if (twoFactorMethod === 'EMAIL') {
-          const otpInfo = await generateAndSendEmailOtp(user, ipAddress).catch(() => null);
+          const otpInfo = await generateAndSendEmailOtp(user, ipAddress);
           if (otpInfo?.targetEmail) otpTargetEmail = otpInfo.targetEmail;
         }
         const pendingToken = signAccessToken(user, { twoFactorVerified: false });
@@ -654,7 +715,7 @@ export const activatePortal = async (req, res, next) => {
       where: {
         OR: [
           ...(payload.id ? [{ id: payload.id }] : []),
-          ...(cleanEmail ? [{ email: cleanEmail }] : []),
+          ...(cleanEmail ? [{ email: cleanEmail, role: 'CUSTOMER' }] : []),
         ],
       },
     });
@@ -733,13 +794,27 @@ export const activatePortal = async (req, res, next) => {
 export const forgotPassword = async (req, res, next) => {
   try {
     const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+    const rawPortalRole = req.body?.portalRole;
     const genericMsg = 'If an account exists for that email, password reset instructions have been sent.';
 
     if (!cleanEmail || !cleanEmail.includes('@')) {
       return ApiResponse.success(res, null, genericMsg);
     }
 
-    const user = await prisma.user.findUnique({ where: { email: cleanEmail } });
+    let targetRole = null;
+    if (rawPortalRole) {
+      const upperRole = String(rawPortalRole).toUpperCase().trim();
+      if (upperRole === 'ADMIN' || upperRole === 'SUPER_ADMIN') targetRole = 'ADMIN';
+      else if (upperRole === 'SURVEYOR') targetRole = 'SURVEYOR';
+      else if (upperRole === 'CUSTOMER' || upperRole === 'CLIENT') targetRole = 'CUSTOMER';
+    }
+
+    const user = targetRole
+      ? await prisma.user.findUnique({ where: { email_role: { email: cleanEmail, role: targetRole } } })
+      : await prisma.user.findFirst({
+          where: { email: cleanEmail, status: { notIn: ['BLOCKED', 'INACTIVE'] } },
+          orderBy: { id: 'asc' },
+        });
     if (user && user.status !== 'BLOCKED' && user.status !== 'INACTIVE') {
       const rawToken = crypto.randomBytes(32).toString('hex');
       const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
@@ -829,6 +904,13 @@ export const setupAdmin2fa = async (req, res, next) => {
   try {
     if (!env.ENABLE_ADMIN_2FA) {
       throw ApiError.forbidden('Admin two-factor authentication is currently disabled.');
+    }
+    const existing = await prisma.user.findUnique({
+      where: { id: req.user.id },
+      select: { twoFactorEnabled: true },
+    });
+    if (existing?.twoFactorEnabled && !req.twoFactorVerified) {
+      throw ApiError.forbidden('Complete two-factor verification before reconfiguring 2FA.');
     }
     const secret = generateBase32Secret();
     const encrypted = encryptSecret(secret);
@@ -997,10 +1079,18 @@ export const getAdmin2faStatus = async (req, res, next) => {
   }
 };
 
+const twoFactorFailureMap = new Map();
+const MAX_2FA_ATTEMPTS = 5;
+const TWO_FACTOR_LOCK_MS = 15 * 60 * 1000;
+
 export const verifyAdmin2faSession = async (req, res, next) => {
   try {
     const ipAddress = getClientIp(req);
     const { code, totpCode, emailOtp, backupCode } = req.body || {};
+    const lockEntry = twoFactorFailureMap.get(req.user.id);
+    if (lockEntry && lockEntry.lockedUntil > Date.now()) {
+      throw ApiError.tooManyRequests('Too many failed two-factor verification attempts. Please wait 15 minutes and try again.');
+    }
     const user = await prisma.user.findUnique({
       where: { id: req.user.id },
       include: { surveyorProfile: true },
@@ -1018,9 +1108,15 @@ export const verifyAdmin2faSession = async (req, res, next) => {
       ipAddress,
     });
     if (!verified) {
+      const nextCount = (lockEntry?.count || 0) + 1;
+      twoFactorFailureMap.set(req.user.id, {
+        count: nextCount,
+        lockedUntil: nextCount >= MAX_2FA_ATTEMPTS ? Date.now() + TWO_FACTOR_LOCK_MS : 0,
+      });
       await recordAuthAudit({ userId: user.id, action: 'LOGIN_FAILED', details: 'Invalid 2FA session verification code', ipAddress });
       throw ApiError.unauthorized('Invalid two-factor authentication or backup code.');
     }
+    twoFactorFailureMap.delete(req.user.id);
     const token = signAccessToken(user, { twoFactorVerified: true });
     const safeUser = {
       id: user.id,
@@ -1046,6 +1142,9 @@ export const verifyAdmin2faSession = async (req, res, next) => {
 
 export const regenerateAdminBackupCodes = async (req, res, next) => {
   try {
+    if (!req.twoFactorVerified) {
+      throw ApiError.forbidden('Complete two-factor verification before regenerating backup codes.');
+    }
     const user = await prisma.user.findUnique({ where: { id: req.user.id } });
     if (!user?.twoFactorEnabled) {
       throw ApiError.badRequest('Enable two-factor authentication before generating backup codes.');
@@ -1066,8 +1165,60 @@ export const regenerateAdminBackupCodes = async (req, res, next) => {
   }
 };
 
+export const updateMe = async (req, res, next) => {
+  try {
+    const { name, phone, avatar } = req.body || {};
+    const updateData = {};
+    if (name !== undefined) {
+      const trimmed = String(name).trim();
+      if (!trimmed) throw ApiError.badRequest('Name cannot be empty.');
+      updateData.name = trimmed;
+    }
+    if (phone !== undefined) updateData.phone = phone ? String(phone).trim() : null;
+    if (avatar !== undefined) {
+      if (!avatar) {
+        updateData.avatar = null;
+      } else if (typeof avatar === 'string' && avatar.startsWith('data:image/')) {
+        const match = avatar.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,(.+)$/i);
+        if (match) {
+          const fs = await import('fs');
+          const path = await import('path');
+          const ext = match[1].toLowerCase() === 'jpeg' ? 'jpg' : match[1].toLowerCase();
+          const dir = path.join(process.cwd(), 'uploads', 'avatars');
+          fs.mkdirSync(dir, { recursive: true });
+          const filename = `user-${req.user.id}-${Date.now()}.${ext}`;
+          fs.writeFileSync(path.join(dir, filename), Buffer.from(match[2], 'base64'));
+          updateData.avatar = `/uploads/avatars/${filename}`;
+        }
+      } else if (typeof avatar === 'string' && avatar.length <= 500) {
+        updateData.avatar = avatar;
+      }
+    }
+
+    const updatedUser = await prisma.user.update({
+      where: { id: req.user.id },
+      data: updateData,
+      select: {
+        id: true,
+        name: true,
+        email: true,
+        role: true,
+        phone: true,
+        avatar: true,
+        status: true,
+      },
+    });
+    return ApiResponse.success(res, { user: updatedUser }, 'Profile updated successfully.');
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const disableAdmin2fa = async (req, res, next) => {
   try {
+    if (!req.twoFactorVerified) {
+      throw ApiError.forbidden('Complete two-factor verification before disabling 2FA.');
+    }
     await prisma.user.update({
       where: { id: req.user.id },
       data: {
@@ -1116,7 +1267,9 @@ export const logoutOtherSessions = async (req, res, next) => {
       data: { tokenVersion: { increment: 1 } },
       include: { surveyorProfile: true },
     });
-    const newToken = signAccessToken(updated);
+    const newToken = signAccessToken(updated, {
+      twoFactorVerified: Boolean(req.twoFactorVerified),
+    });
     await recordAuthAudit({
       userId: updated.id,
       action: 'LOGOUT_OTHER_SESSIONS',

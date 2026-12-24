@@ -54,7 +54,7 @@ async function seedDefaultNotificationsForRole(user) {
       {
         role: 'ADMIN',
         title: 'Survey Report Uploaded',
-        desc: 'Assigned Chartered Surveyor uploaded preliminary defect schedule',
+        desc: 'Assigned Surveyor uploaded preliminary defect schedule',
         type: 'report',
         read: true,
       },
@@ -145,9 +145,11 @@ export const getNotifications = async (req, res, next) => {
 
     const userCreatedAt = user.createdAt ? new Date(user.createdAt) : null;
 
-    // Load per-user clear timestamps & dismissed synthesized IDs from UserPreference
+    // Load per-user clear/read timestamps & dismissed/read synthesized IDs from UserPreference
     let clearedBeforeByCat = {};
+    let readBefore = 0;
     let dismissedLiveIds = new Set();
+    let readLiveIds = new Set();
     try {
       const prefKeys = [
         'notification_cleared_before_all',
@@ -155,6 +157,8 @@ export const getNotifications = async (req, res, next) => {
         'notification_cleared_before_finance',
         'notification_cleared_before_messages',
         'notification_dismissed_live_ids',
+        'notification_read_before',
+        'notification_read_live_ids',
       ];
       const prefs = await prisma.userPreference.findMany({
         where: { userId: user.id, scope: 'NOTIFICATIONS', name: { in: prefKeys } },
@@ -162,11 +166,16 @@ export const getNotifications = async (req, res, next) => {
       for (const p of prefs) {
         const val = p.filtersJson?.value;
         if (p.name === 'notification_dismissed_live_ids' && Array.isArray(val)) {
-          dismissedLiveIds = new Set(val.map(String));
+          for (const idVal of val) dismissedLiveIds.add(String(idVal));
+        } else if (p.name === 'notification_read_live_ids' && Array.isArray(val)) {
+          for (const idVal of val) readLiveIds.add(String(idVal));
+        } else if (p.name === 'notification_read_before' && val) {
+          const ts = new Date(val).getTime();
+          if (!isNaN(ts)) readBefore = Math.max(readBefore, ts);
         } else if (val) {
           const cat = p.name.replace('notification_cleared_before_', '');
           const ts = new Date(val).getTime();
-          if (!isNaN(ts)) clearedBeforeByCat[cat] = ts;
+          if (!isNaN(ts)) clearedBeforeByCat[cat] = Math.max(clearedBeforeByCat[cat] || 0, ts);
         }
       }
     } catch {
@@ -235,6 +244,16 @@ export const getNotifications = async (req, res, next) => {
     try {
       const dynamicNotifs = [];
 
+      const buildClientFileLink = ({ email, leadId, jobId, tab, fallback }) => {
+        const params = new URLSearchParams();
+        if (email) params.set('email', String(email).trim());
+        if (leadId) params.set('leadId', String(leadId));
+        if (jobId) params.set('jobId', String(jobId));
+        if (tab) params.set('tab', tab);
+        const qs = params.toString();
+        return qs ? `/admin/client-file?${qs}` : fallback;
+      };
+
       // A. Leads / Enquiries
       if (isAdmin) {
         const recentLeads = await prisma.lead.findMany({
@@ -251,7 +270,11 @@ export const getNotifications = async (req, res, next) => {
             createdAt: l.createdAt,
             read: false,
             type: 'enquiry',
-            link: '/admin/crm-and-leads',
+            link: buildClientFileLink({
+              email: l.clientEmail,
+              leadId: l.id,
+              fallback: '/admin/crm-and-leads',
+            }),
           });
         }
       } else if (isCustomer && userEmail) {
@@ -292,6 +315,15 @@ export const getNotifications = async (req, res, next) => {
           const timestamp = q.acceptedAt || q.updatedAt || q.createdAt;
           const timeStr = formatNotificationTimeStr(timestamp);
 
+          const clientEmail = q.job?.clientEmail || q.lead?.clientEmail || '';
+          const quoteClientLink = buildClientFileLink({
+            email: clientEmail,
+            leadId: q.leadId || q.job?.leadId,
+            jobId: q.jobId,
+            tab: 'quotes',
+            fallback: '/admin/quotes',
+          });
+
           if (isAccepted) {
             dynamicNotifs.push({
               id: `live-quote-acc-${q.id}`,
@@ -302,7 +334,7 @@ export const getNotifications = async (req, res, next) => {
               read: false,
               type: 'quote',
               amount: `£${q.totalAmount}`,
-              link: '/admin/quotes',
+              link: quoteClientLink,
             });
           } else {
             dynamicNotifs.push({
@@ -314,7 +346,7 @@ export const getNotifications = async (req, res, next) => {
               read: false,
               type: 'quote',
               amount: `£${q.totalAmount}`,
-              link: '/admin/quotes',
+              link: quoteClientLink,
             });
           }
         }
@@ -377,6 +409,14 @@ export const getNotifications = async (req, res, next) => {
           const timestamp = t.signedAt || t.updatedAt || t.createdAt;
           const timeStr = formatNotificationTimeStr(timestamp);
 
+          const termClientLink = buildClientFileLink({
+            email: t.clientEmail || t.job?.clientEmail,
+            leadId: t.job?.leadId,
+            jobId: t.jobId,
+            tab: 'docs',
+            fallback: '/admin/terms',
+          });
+
           if (t.signed) {
             dynamicNotifs.push({
               id: `live-term-signed-${t.id}`,
@@ -386,7 +426,7 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'terms',
-              link: '/admin/terms',
+              link: termClientLink,
             });
           } else {
             dynamicNotifs.push({
@@ -397,7 +437,7 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'terms',
-              link: '/admin/terms',
+              link: termClientLink,
             });
           }
         }
@@ -467,7 +507,13 @@ export const getNotifications = async (req, res, next) => {
               read: false,
               type: 'payment',
               amount: `£${inv.total}`,
-              link: '/admin/quotes',
+              link: buildClientFileLink({
+                email: inv.clientEmail || inv.job?.clientEmail,
+                leadId: inv.job?.leadId,
+                jobId: inv.jobId,
+                tab: 'docs',
+                fallback: '/admin/quotes',
+              }),
             });
           }
         }
@@ -537,7 +583,13 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'report',
-              link: '/admin/reports',
+              link: buildClientFileLink({
+                email: j.clientEmail,
+                leadId: j.leadId,
+                jobId: j.id,
+                tab: 'docs',
+                fallback: '/admin/reports',
+              }),
             });
           } else if (j.reportGeneratedAt || j.reportPdfUrl) {
             dynamicNotifs.push({
@@ -548,7 +600,13 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'report',
-              link: '/admin/reports',
+              link: buildClientFileLink({
+                email: j.clientEmail,
+                leadId: j.leadId,
+                jobId: j.id,
+                tab: 'docs',
+                fallback: '/admin/reports',
+              }),
             });
           } else if (j.inspectionDate) {
             dynamicNotifs.push({
@@ -559,7 +617,13 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'booking',
-              link: '/admin/jobs',
+              link: buildClientFileLink({
+                email: j.clientEmail,
+                leadId: j.leadId,
+                jobId: j.id,
+                tab: 'overview',
+                fallback: '/admin/jobs',
+              }),
             });
           } else if (j.surveyorId) {
             dynamicNotifs.push({
@@ -570,7 +634,13 @@ export const getNotifications = async (req, res, next) => {
               createdAt: timestamp,
               read: false,
               type: 'booking',
-              link: '/admin/jobs',
+              link: buildClientFileLink({
+                email: j.clientEmail,
+                leadId: j.leadId,
+                jobId: j.id,
+                tab: 'overview',
+                fallback: '/admin/jobs',
+              }),
             });
           }
         }
@@ -700,7 +770,7 @@ export const getNotifications = async (req, res, next) => {
           } else if (j.surveyorId) {
             dynamicNotifs.push({
               id: `live-job-surv-${j.id}`,
-              title: `👨‍💼 Chartered Surveyor Allocated`,
+              title: `👨‍💼 Surveyor Allocated`,
               desc: `An accredited RICS surveyor has been assigned to your survey at ${j.propertyAddress}.`,
               time: timeStr,
               createdAt: timestamp,
@@ -840,6 +910,15 @@ export const getNotifications = async (req, res, next) => {
       if (clearedBeforeByCat.surveys && (t === 'booking' || t === 'inspection' || t === 'report') && ts <= clearedBeforeByCat.surveys) return false;
       if (clearedBeforeByCat.finance && (t === 'quote' || t === 'enquiry' || t === 'terms' || t === 'payment') && ts <= clearedBeforeByCat.finance) return false;
       return true;
+    }).map((n) => {
+      if (n.read) return n;
+      const isSynthesized = typeof n.id === 'string' && (n.id.startsWith('live-') || n.id.startsWith('msg-'));
+      if (!isSynthesized) return n;
+      const ts = n.createdAt ? new Date(n.createdAt).getTime() : 0;
+      if (readLiveIds.has(String(n.id)) || (readBefore && ts && ts <= readBefore)) {
+        return { ...n, read: true };
+      }
+      return n;
     });
 
     // Sort all notifications by timestamp descending so newest real action is always on top
@@ -850,6 +929,10 @@ export const getNotifications = async (req, res, next) => {
     });
 
     const unreadCount = formatted.filter((n) => !n.read).length;
+
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+    res.set('Pragma', 'no-cache');
+    res.set('Expires', '0');
 
     return ApiResponse.success(res, {
       notifications: formatted,
@@ -881,6 +964,35 @@ export const markAsRead = async (req, res, next) => {
         });
       }
       return ApiResponse.success(res, null, 'Message notification marked as read');
+    }
+
+    if (rawId.startsWith('live-')) {
+      const prefKey = 'notification_read_live_ids';
+      const existingPref = await prisma.userPreference.findFirst({
+        where: { userId: req.user.id, scope: 'NOTIFICATIONS', name: prefKey },
+      });
+      const existingList = Array.isArray(existingPref?.filtersJson?.value)
+        ? existingPref.filtersJson.value.map(String)
+        : [];
+      if (!existingList.includes(rawId)) {
+        const updatedList = [...existingList.slice(-199), rawId];
+        if (existingPref) {
+          await prisma.userPreference.update({
+            where: { id: existingPref.id },
+            data: { filtersJson: { value: updatedList } },
+          });
+        } else {
+          await prisma.userPreference.create({
+            data: {
+              userId: req.user.id,
+              scope: 'NOTIFICATIONS',
+              name: prefKey,
+              filtersJson: { value: updatedList },
+            },
+          });
+        }
+      }
+      return ApiResponse.success(res, null, 'Notification marked as read');
     }
 
     const id = parseInt(req.params.id, 10);
@@ -919,20 +1031,47 @@ export const markAsRead = async (req, res, next) => {
 export const markAllAsRead = async (req, res, next) => {
   try {
     const user = req.user;
+    const now = new Date();
+    const userRole = (user.role || 'CUSTOMER').toUpperCase();
+    const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
+    const isSurveyor = userRole === 'SURVEYOR';
+
+    const userEmail = (user.email || '').trim().toLowerCase();
+    let userIds = [user.id];
+    if (userEmail) {
+      const matchingUsers = await prisma.user.findMany({
+        where: { email: userEmail },
+        select: { id: true },
+      }).catch(() => []);
+      userIds = Array.from(new Set([user.id, ...matchingUsers.map((u) => u.id)].filter(Boolean)));
+    }
 
     await prisma.notification.updateMany({
       where: {
         OR: [
-          { userId: user.id },
-          { role: user.role, userId: null },
+          { userId: { in: userIds } },
+          ...(isAdmin ? [{ role: 'ADMIN' }, { role: null, userId: null }, { role: 'SURVEYOR' }] : []),
+          ...(isSurveyor ? [{ role: 'SURVEYOR', userId: null }] : []),
         ],
         read: false,
       },
       data: { read: true },
     });
 
+    const readPrefKey = 'notification_read_before';
+    await prisma.userPreference.deleteMany({
+      where: { userId: user.id, scope: 'NOTIFICATIONS', name: readPrefKey },
+    });
+    await prisma.userPreference.create({
+      data: {
+        userId: user.id,
+        scope: 'NOTIFICATIONS',
+        name: readPrefKey,
+        filtersJson: { value: now.toISOString() },
+      },
+    });
+
     try {
-      const userRole = (user.role || 'CUSTOMER').toUpperCase();
       if (userRole === 'CUSTOMER' || userRole === 'SURVEYOR') {
         const convId = `conv-user-${user.id}`;
         await prisma.message.updateMany({
@@ -1080,11 +1219,21 @@ export const clearNotifications = async (req, res, next) => {
     const isAdmin = userRole === 'ADMIN' || userRole === 'SUPER_ADMIN';
     const isSurveyor = userRole === 'SURVEYOR';
 
+    const userEmail = (user.email || '').trim().toLowerCase();
+    let userIds = [user.id];
+    if (userEmail) {
+      const matchingUsers = await prisma.user.findMany({
+        where: { email: userEmail },
+        select: { id: true },
+      }).catch(() => []);
+      userIds = Array.from(new Set([user.id, ...matchingUsers.map((u) => u.id)].filter(Boolean)));
+    }
+
     const ownerFilter = {
       OR: [
-        { userId: user.id },
-        ...(isAdmin ? [{ role: 'ADMIN', userId: null }, { role: null, userId: null }] : []),
-        ...(isSurveyor ? [{ role: 'SURVEYOR', userId: null }] : []),
+        { userId: { in: userIds } },
+        ...(isAdmin ? [{ role: 'ADMIN' }, { role: null, userId: null }, { role: 'SURVEYOR' }] : []),
+        ...(isSurveyor ? [{ role: 'SURVEYOR' }] : []),
       ],
     };
 

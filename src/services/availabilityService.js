@@ -10,6 +10,57 @@ import {
 import { sendInspectionBookedEmail } from './emailService.js';
 import { clearHistoryCache } from './dashboardHistoryService.js';
 
+export const SPECIFIC_DATE_AVAIL_KEY = 'specific_date_availabilities';
+
+export async function getSpecificDateAvailabilities() {
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: SPECIFIC_DATE_AVAIL_KEY } });
+    if (!row?.value) return [];
+    const parsed = JSON.parse(row.value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveSpecificDateAvailabilities(list) {
+  const value = JSON.stringify(Array.isArray(list) ? list : []);
+  await prisma.systemSetting.upsert({
+    where: { key: SPECIFIC_DATE_AVAIL_KEY },
+    update: { value, category: 'SCHEDULING' },
+    create: { key: SPECIFIC_DATE_AVAIL_KEY, value, category: 'SCHEDULING' },
+  });
+}
+
+export const SECONDARY_SURVEYORS_KEY = 'job_secondary_surveyors';
+
+export async function getSecondarySurveyorsMap() {
+  try {
+    const row = await prisma.systemSetting.findUnique({ where: { key: SECONDARY_SURVEYORS_KEY } });
+    if (!row?.value) return {};
+    const parsed = JSON.parse(row.value);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function setSecondarySurveyor(jobId, secondarySurveyorId) {
+  const map = await getSecondarySurveyorsMap();
+  const key = String(jobId);
+  if (secondarySurveyorId) {
+    map[key] = Number(secondarySurveyorId);
+  } else {
+    delete map[key];
+  }
+  await prisma.systemSetting.upsert({
+    where: { key: SECONDARY_SURVEYORS_KEY },
+    update: { value: JSON.stringify(map), category: 'SCHEDULING' },
+    create: { key: SECONDARY_SURVEYORS_KEY, value: JSON.stringify(map), category: 'SCHEDULING' },
+  });
+  return map;
+}
+
 export async function getSchedulingSettings() {
   const rows = await prisma.systemSetting.findMany({
     where: { key: { in: ['travel_buffer_minutes', 'appointment_duration_minutes'] } },
@@ -136,10 +187,11 @@ export async function getAvailableSlots({ postcode, service, from, to }) {
   const rangeStart = londonLocalToUtc(from, '00:00');
   const rangeEnd = londonLocalToUtc(addLondonDays(to, 1), '00:00');
 
-  const [availabilities, timeOffs, appointments] = await Promise.all([
+  const [availabilities, specificAvails, timeOffs, appointments] = await Promise.all([
     prisma.availability.findMany({
       where: { surveyorId: { in: surveyorIds }, active: true },
     }),
+    getSpecificDateAvailabilities(),
     prisma.timeOff.findMany({
       where: {
         surveyorId: { in: surveyorIds },
@@ -166,7 +218,10 @@ export async function getAvailableSlots({ postcode, service, from, to }) {
 
     for (const item of eligible) {
       const sid = item.surveyor.id;
-      const dayAvails = availabilities.filter((a) => a.surveyorId === sid && a.weekday === weekday);
+      const dayAvails = [
+        ...availabilities.filter((a) => a.surveyorId === sid && a.weekday === weekday),
+        ...specificAvails.filter((a) => a.surveyorId === sid && a.specificDate === cursor),
+      ];
 
       for (const av of dayAvails) {
         const startMin = timeToMinutes(av.startTime);
@@ -226,6 +281,7 @@ export async function bookAppointmentAtomic({
   end,
   createdById = null,
   accessDetails = {},
+  requireVerified = true,
 }) {
   const startDt = new Date(start);
   const endDt = new Date(end);
@@ -244,9 +300,18 @@ export async function bookAppointmentAtomic({
 
     const profile = await tx.surveyorProfile.findUnique({
       where: { userId: surveyorId },
-      include: { user: { select: { id: true, name: true, email: true } } },
+      include: { user: { select: { id: true, name: true, email: true, role: true, status: true } } },
     });
-    if (!profile || !profile.piiValidated) {
+    const surveyorUser =
+      profile?.user ||
+      (await tx.user.findUnique({
+        where: { id: surveyorId },
+        select: { id: true, name: true, email: true, role: true, status: true },
+      }));
+    if (!surveyorUser || surveyorUser.role !== 'SURVEYOR' || surveyorUser.status !== 'ACTIVE') {
+      throw ApiError.badRequest('Selected surveyor is not verified or unavailable.');
+    }
+    if (requireVerified && !profile?.piiValidated) {
       throw ApiError.badRequest('Selected surveyor is not verified or unavailable.');
     }
 
@@ -324,11 +389,11 @@ export async function bookAppointmentAtomic({
         jobId,
         userId: createdById,
         action: 'APPOINTMENT_BOOKED',
-        details: `Booked ${formatLondonDate(startDt)} ${londonTimeRange} (Europe/London) with ${profile.user.name}.`,
+        details: `Booked ${formatLondonDate(startDt)} ${londonTimeRange} (Europe/London) with ${surveyorUser.name}.`,
       },
     });
 
-    return { appointment, job: updatedJob, surveyor: profile.user };
+    return { appointment, job: updatedJob, surveyor: surveyorUser };
   });
 
   clearHistoryCache();

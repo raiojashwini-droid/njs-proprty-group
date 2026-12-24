@@ -55,7 +55,7 @@ export const EMAIL_EVENTS = {
     recipientRole: 'CUSTOMER',
     subject: (ctx) => `Terms of Engagement Ready to Sign (${ctx.reference}) — NJS Property Group`,
     body: (ctx) =>
-      `<p>Dear ${escapeHtml(ctx.clientName)},</p><p>Your RICS Terms of Engagement for <strong>${escapeHtml(ctx.propertyAddress)}</strong> are ready for electronic signature.</p>`,
+      `<p>Dear ${escapeHtml(ctx.clientName)},</p><p>Your Terms of Engagement for <strong>${escapeHtml(ctx.propertyAddress)}</strong> are ready for electronic signature.</p>`,
   },
   TERMS_SIGNED: {
     key: 'TERMS_SIGNED',
@@ -95,7 +95,7 @@ export const EMAIL_EVENTS = {
     recipientRole: 'CUSTOMER',
     subject: (ctx) => `Site Inspection Completed (${ctx.reference}) — NJS Property Group`,
     body: (ctx) =>
-      `<p>Dear ${escapeHtml(ctx.clientName)},</p><p>Our chartered surveyor has completed the physical inspection at <strong>${escapeHtml(ctx.propertyAddress)}</strong>.</p>`,
+      `<p>Dear ${escapeHtml(ctx.clientName)},</p><p>Our surveyor has completed the physical inspection at <strong>${escapeHtml(ctx.propertyAddress)}</strong>.</p>`,
   },
   REPORT_BEING_PREPARED: {
     key: 'REPORT_BEING_PREPARED',
@@ -181,6 +181,23 @@ export async function renderAutomationTemplate(eventKey, rawContext = {}) {
 }
 
 /**
+ * Returns true if a User record exists for `email` with status INACTIVE or BLOCKED.
+ */
+export async function isUserInactiveByEmail(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return false;
+  try {
+    const user = await prisma.user.findFirst({
+      where: { email: cleanEmail, role: 'CUSTOMER' },
+      select: { status: true },
+    });
+    return Boolean(user && (user.status === 'INACTIVE' || user.status === 'BLOCKED'));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Idempotent event email dispatch with EmailLog persistence.
  * Sending the same (eventKey, jobId, to) twice produces only 1 email.
  */
@@ -188,6 +205,9 @@ export async function dispatchAutomatedEventEmail({ eventKey, to, jobId = null, 
   const recipient = String(to || '').trim().toLowerCase();
   if (!recipient || !recipient.includes('@')) {
     return { sent: false, skipped: true, reason: 'INVALID_RECIPIENT' };
+  }
+  if (await isUserInactiveByEmail(recipient)) {
+    return { sent: false, skipped: true, reason: 'USER_INACTIVE' };
   }
 
   const resolvedDedupeKey = dedupeKey || `${eventKey}_job_${jobId ?? 'none'}_${recipient}`;

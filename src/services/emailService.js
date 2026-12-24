@@ -269,11 +269,11 @@ export const sendWebsiteEnquiryNotificationEmail = async ({
     const formattedCustomerName = capitalizeName(customerName);
     const customerHtml = `
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-        ${buildEmailHeader('NJS PROPERTY GROUP', 'Official Quotation Request Acknowledgment')}
+        ${buildEmailHeader('NJS PROPERTY GROUP — ENQUIRY ACKNOWLEDGMENT', 'Official Quotation Request Acknowledgment')}
         
         <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
           <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Dear ${escapeHtml(formattedCustomerName)},</h2>
-          <p>Thank you for requesting a survey quote with NJS Property Group. We have successfully logged your enquiry and our chartered surveying team has begun assessment.</p>
+          <p>Thank you for requesting a survey quote with NJS Property Group. We have successfully logged your enquiry and our surveying team has begun assessment.</p>
           
           <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
             <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -462,7 +462,7 @@ export const sendInvoiceReceiptEmail = async ({
             </tr>
           </table>
         </div>
-        <p style="font-size: 13px; color: #334155;"><strong>Payment received. Next: choose your inspection date</strong> to allocate your chartered surveyor and schedule on-site attendance. You can also download your ${isVatReg ? 'official HMRC 20% VAT receipt' : 'official payment receipt'} directly from your Customer Portal.</p>
+        <p style="font-size: 13px; color: #334155;"><strong>Payment received. Next: choose your inspection date</strong> to allocate your surveyor and schedule on-site attendance. You can also download your ${isVatReg ? 'official HMRC 20% VAT receipt' : 'official payment receipt'} directly from your Customer Portal.</p>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${getFrontendBaseUrl()}/customer/my-bookings" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">Choose Inspection Date &rarr;</a>
         </div>
@@ -490,7 +490,7 @@ export const sendInvoiceReceiptEmail = async ({
       subject: `[PAYMENT CONFIRMED] £${amount} Received from ${clientName || 'Client'} (Inv #${invoiceRef})`,
       html: `
         <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-          ${buildEmailHeader('NJS ACCOUNTS — PAYMENT CONFIRMED', 'Invoice Settled & Cleared')}
+          ${buildEmailHeader('NJS PROPERTY GROUP — PAYMENT CONFIRMED', 'Invoice Settled & Cleared')}
           <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
             <p><strong>Accounts Notice:</strong> Payment has been verified and settled for invoice <strong>${escapeHtml(invoiceRef)}</strong>.</p>
             <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
@@ -551,7 +551,7 @@ export const sendQuoteAcceptedEmail = async ({
   const subject = `Survey Quotation Accepted (Ref: ${quoteRef}) — NJS Property Group`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP — QUOTATION ACCEPTED', 'RICS Chartered Surveying Instruction Confirmed')}
+      ${buildEmailHeader('NJS PROPERTY GROUP — QUOTATION ACCEPTED', 'RICS Surveying Instruction Confirmed')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</h2>
         <p>Thank you for accepting your formal quotation with NJS Property Group. Your instruction is now officially registered in our system.</p>
@@ -584,7 +584,7 @@ export const sendQuoteAcceptedEmail = async ({
         <div style="background: #eff6ff; border-left: 4px solid #2563EB; padding: 14px 16px; border-radius: 8px; margin: 18px 0;">
           <strong style="color: #1e40af; font-size: 13px; display: block; margin-bottom: 4px;">Next Steps to Lock in Inspection:</strong>
           <ol style="margin: 0; padding-left: 18px; color: #1e3a8a; font-size: 13px; line-height: 1.5;">
-            <li>Review &amp; Digitally Sign your <strong>RICS Terms of Engagement</strong> in your client portal.</li>
+            <li>Review &amp; Digitally Sign your <strong>Terms of Engagement</strong> in your client portal.</li>
             <li>Settle invoice securely to lock in your priority surveyor inspection slot.</li>
           </ol>
         </div>
@@ -621,7 +621,7 @@ export const sendQuoteAcceptedEmail = async ({
         subject: `[ACTION REQUIRED] Quote Accepted by ${clientName || 'Client'}: ${quoteRef} (£${totalAmount || ''})`,
         html: `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-            ${buildEmailHeader('NJS OPERATIONS — QUOTE ACCEPTED', 'Client Instruction Confirmed')}
+            ${buildEmailHeader('NJS PROPERTY GROUP — QUOTE ACCEPTED', 'Client Instruction Confirmed')}
             <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
               <p><strong>Instruction Confirmed:</strong> Client <strong>${escapeHtml(clientName)}</strong> has accepted quotation <strong>${escapeHtml(quoteRef)}</strong>.</p>
               <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
@@ -630,7 +630,7 @@ export const sendQuoteAcceptedEmail = async ({
                 <tr><td style="padding: 6px 0; color: #64748b;">Property:</td><td style="font-weight: 600;">${escapeHtml(propertyAddress || 'Subject Property')}</td></tr>
                 <tr><td style="padding: 6px 0; color: #64748b;">Survey Standard:</td><td>${escapeHtml(surveyType || 'RICS Survey')}</td></tr>
                 ${totalAmount ? `<tr><td style="padding: 6px 0; color: #64748b;">Agreed Fee:</td><td style="font-weight: 800; color: #059669; font-size: 15px;">£${escapeHtml(totalAmount)}</td></tr>` : ''}
-                <tr><td style="padding: 6px 0; color: #64748b;">Next Action:</td><td>Generate RICS Terms of Engagement and allocate chartered surveyor.</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;">Next Action:</td><td>Generate Terms of Engagement and allocate surveyor.</td></tr>
               </table>
               <div style="margin-top: 20px;">
                 <a href="${getFrontendBaseUrl()}/admin/jobs" style="background: #0B1F4D; color: #ffffff; padding: 12px 24px; border-radius: 8px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px;">Manage Instruction in Admin Portal &rarr;</a>
@@ -702,18 +702,14 @@ export const sendTermsSignedEmail = async ({
     totalFee !== undefined && totalFee !== null && Number(totalFee) > 0
       ? `£${Number(totalFee).toFixed(2)}`
       : null;
-  const resolvedPdfLink = signedPdfUrl
-    ? signedPdfUrl.startsWith('http')
-      ? signedPdfUrl
-      : `${getFrontendBaseUrl()}${signedPdfUrl.startsWith('/') ? '' : '/'}${signedPdfUrl}`
-    : `${getFrontendBaseUrl()}/customer/terms-to-sign`;
+  const resolvedPdfLink = `${getFrontendBaseUrl()}/customer/terms-to-sign${jobId ? `?jobId=${jobId}` : ''}`;
 
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
       ${buildEmailHeader('NJS PROPERTY GROUP — TERMS ACCEPTED & SIGNED', 'Legally Binding RICS Mandate Completed')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #059669; font-size: 18px; margin-top: 0;">✓ Terms accepted and signed</h2>
-        <p>Dear ${escapeHtml(formattedClientName)}, thank you for accepting your quotation and executing your RICS Terms of Engagement. Your signed agreement is now confirmed and archived.</p>
+        <p>Dear ${escapeHtml(formattedClientName)}, thank you for accepting your quotation and executing your Terms of Engagement. Your signed agreement is now confirmed and archived.</p>
         
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
           <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -741,14 +737,6 @@ export const sendTermsSignedEmail = async ({
               <td style="padding: 6px 0; color: #64748b;">Execution Timestamp:</td>
               <td style="padding: 6px 0; font-weight: 700; color: #0f172a; text-align: right;">${escapeHtml(formattedDate)}</td>
             </tr>
-            ${
-              tamperAuditHash
-                ? `<tr>
-              <td style="padding: 6px 0; color: #64748b;">Digital Audit Hash:</td>
-              <td style="padding: 6px 0; font-family: monospace; font-size: 11px; color: #64748b; text-align: right;">${escapeHtml(tamperAuditHash.slice(0, 16))}...</td>
-            </tr>`
-                : ''
-            }
           </table>
         </div>
 
@@ -827,14 +815,14 @@ export const sendTermsProposalEmail = async ({
   termsLink,
 }) => {
   const formattedClientName = capitalizeName(clientName);
-  const subject = `RICS Terms of Engagement for Signature: ${propertyAddress || jobRef} — NJS Property Group`;
+  const subject = `Terms of Engagement for Signature: ${propertyAddress || jobRef} — NJS Property Group`;
   const cleanLink = termsLink || `${getFrontendBaseUrl()}/customer/terms-to-sign?email=${encodeURIComponent(to || '')}`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
       ${buildEmailHeader('NJS PROPERTY GROUP — TERMS OF ENGAGEMENT', 'Mandatory RICS Statutory Mandate')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</h2>
-        <p>Your formal <strong>${escapeHtml(documentTitle || 'RICS Terms of Engagement')}</strong> contract has been prepared and is ready for your digital signature.</p>
+        <p>Your formal <strong>${escapeHtml(documentTitle || 'Terms of Engagement')}</strong> contract has been prepared and is ready for your digital signature.</p>
         
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
           <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -927,7 +915,7 @@ export const sendInspectionBookedEmail = async ({
       ${buildEmailHeader('NJS PROPERTY GROUP — INSPECTION CONFIRMED', 'Surveyor Allocation & Key Logistics Locked')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</h2>
-        <p>Your property inspection appointment has been locked in the calendar with chartered surveyor <strong>${escapeHtml(formattedSurveyorName)}</strong>.</p>
+        <p>Your property inspection appointment has been locked in the calendar with surveyor <strong>${escapeHtml(formattedSurveyorName)}</strong>.</p>
         
         <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin: 20px 0;">
           <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
@@ -967,7 +955,7 @@ export const sendInspectionBookedEmail = async ({
         </div>
 
         <p style="font-size: 13px; color: #334155;">
-          Your chartered surveyor carries verified RICS photo identification. If you have any specific defect concerns or questions to raise before the inspection, you can leave a note directly in your portal:
+          Your surveyor carries verified RICS photo identification. If you have any specific defect concerns or questions to raise before the inspection, you can leave a note directly in your portal:
         </p>
 
         <div style="text-align: center; margin: 26px 0;">
@@ -998,7 +986,7 @@ export const sendInspectionBookedEmail = async ({
         subject: `[INSPECTION CONFIRMED] ${jobRef}: ${propertyAddress || 'Subject Property'} (${formattedDate})`,
         html: `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-            ${buildEmailHeader('NJS OPERATIONS — INSPECTION SCHEDULED', 'Inspection Confirmed')}
+            ${buildEmailHeader('NJS PROPERTY GROUP — INSPECTION SCHEDULED', 'Inspection Confirmed')}
             <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
               <p><strong>Rota Notice:</strong> Physical survey inspection confirmed for <strong>${escapeHtml(propertyAddress || jobRef)}</strong>.</p>
               <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
@@ -1082,29 +1070,40 @@ export const sendReportReadyEmail = async ({
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.65;">
         <p style="margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</p>
 
-        <p>I trust this email finds you in good health and spirits.</p>
+        <p>Your official <strong>${escapeHtml(surveyType || 'RICS Survey Report')}</strong> for <strong>${escapeHtml(propertyAddress || 'Subject Property')}</strong> is now complete and attached to this email for your review.</p>
 
-        <p>I am glad to share with you our survey report for the subject property, which is attached for your review.</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px 20px; margin: 20px 0;">
+          <table style="width: 100%; border-collapse: collapse; font-size: 13px;">
+            <tr>
+              <td style="padding: 6px 0; color: #64748b; width: 42%;">Job Reference:</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #0B1F4D;">${escapeHtml(jobRef || 'N/A')}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #64748b;">Property Address:</td>
+              <td style="padding: 6px 0; font-weight: 600; color: #0f172a;">${escapeHtml(propertyAddress || 'Subject Property')}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #64748b;">Survey Type:</td>
+              <td style="padding: 6px 0; font-weight: 600; color: #0f172a;">${escapeHtml(surveyType || 'RICS Survey Report')}</td>
+            </tr>
+            <tr>
+              <td style="padding: 6px 0; color: #64748b;">Status:</td>
+              <td style="padding: 6px 0; font-weight: 700; color: #059669;">Final Report Issued</td>
+            </tr>
+          </table>
+        </div>
 
-        <p>You can download our report by clicking here: <a href="${downloadUrl}" style="color: #2563EB; font-weight: 700; text-decoration: underline;">Download document</a></p>
+        <div style="text-align: center; margin: 24px 0;">
+          <a href="${downloadUrl}" style="background: #0B1F4D; color: #ffffff; padding: 12px 24px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px; margin: 4px;">Download Survey Report</a>
+          <a href="${loginUrl}" style="background: #2563EB; color: #ffffff; padding: 12px 24px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13px; margin: 4px;">Open Client Portal &rarr;</a>
+        </div>
 
-        <p>Alternatively, you can <a href="${loginUrl}" style="color: #2563EB; font-weight: 700; text-decoration: underline;">login</a> to download and view it.</p>
+        <p style="font-size: 13px; color: #475569;">If you have any questions or would like to discuss any findings in your report, please reply to this email or call our team on <strong>0333 305 2777</strong>.</p>
 
-        <p>If we have uploaded multiple documents, your documents will download as a zip folder.</p>
-
-        <p>
-          Windows users: Right-click on the downloaded folder and click extract. You can then open the extracted folder and view the contents.<br />
-          iOS users: Double-click on the downloaded folder and it will automatically extract.
-        </p>
-
-        <p>Should you have any queries or require further clarification regarding the contents of the survey report, please feel free to reach out. Your satisfaction is our priority.</p>
-
-        <p>Additionally, we would greatly appreciate it if you could spare a few moments to provide feedback based on your experience with us. As a token of our appreciation, we are currently offering a promotion: upon leaving a review, you will receive a &pound;10 Amazon voucher.</p>
-
-        <p style="margin-bottom: 0;">
-          To submit your feedback swiftly, please follow the link below:<br />
-          <a href="${trustpilotUrl}" style="color: #2563EB; text-decoration: underline;">${trustpilotUrl}</a>
-        </p>
+        <div style="background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; padding: 14px 18px; margin-top: 20px; font-size: 13px; color: #1e3a8a;">
+          <strong>We value your feedback:</strong> Share your experience on Trustpilot and receive a <strong>&pound;10 Amazon voucher</strong>.<br />
+          <a href="${trustpilotUrl}" style="color: #2563EB; font-weight: 700; text-decoration: underline; display: inline-block; margin-top: 6px;">Leave a Trustpilot Review &rarr;</a>
+        </div>
       </div>
       ${buildEmailFooter()}
     </div>
@@ -1133,7 +1132,7 @@ export const sendReportReadyEmail = async ({
         subject: `[REPORT DELIVERED] Certified RICS Survey Report Dispatched to ${formattedClientName} (${jobRef})`,
         html: `
           <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
-            ${buildEmailHeader('NJS QA DESK — REPORT DELIVERED', 'Instruction Lifecycle Complete')}
+            ${buildEmailHeader('NJS PROPERTY GROUP — REPORT DELIVERED', 'Instruction Lifecycle Complete')}
             <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
               <p><strong>QA Sign-off Notice:</strong> The official certified survey report for <strong>${escapeHtml(propertyAddress || jobRef)}</strong> has been delivered to <strong>${escapeHtml(formattedClientName)}</strong>.</p>
               <table style="width: 100%; border-collapse: collapse; font-size: 13px; margin: 16px 0;">
@@ -1202,7 +1201,7 @@ export const sendClientMessageToAdminNotificationEmail = async ({
   const subject = `[New Client Message] ${formattedClientName} (${clientEmail}) — NJS Property Group Portal`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP', 'Customer Portal Direct Communications Desk')}
+      ${buildEmailHeader('NJS PROPERTY GROUP — NEW CLIENT MESSAGE', 'Customer Portal Direct Communications Desk')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <div style="display: inline-block; padding: 4px 10px; border-radius: 9999px; background: #eff6ff; color: #1d4ed8; font-weight: 700; font-size: 11px; text-transform: uppercase; margin-bottom: 12px;">
           New Client Message Received
@@ -1281,7 +1280,7 @@ export const sendAdminReplyToClientNotificationEmail = async ({
   const portalUrl = `${getFrontendBaseUrl()}/customer/messages${conversationId ? `?conversationId=${encodeURIComponent(String(conversationId))}` : ''}`;
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
-      ${buildEmailHeader('NJS PROPERTY GROUP', 'RICS Regulated Surveying Practice • Secure Message Update')}
+      ${buildEmailHeader('NJS PROPERTY GROUP — NEW MESSAGE', 'RICS Regulated Surveying Practice • Secure Message Update')}
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <p style="margin-top: 0;">Dear ${escapeHtml(formattedClientName)},</p>
         <p>You have received a new message from <strong>${escapeHtml(formattedAdminName)}</strong>${jobReference ? ` regarding survey reference <strong>${escapeHtml(jobReference)}</strong>` : ' regarding your survey instruction'}.</p>
@@ -1453,11 +1452,19 @@ export const sendPortalActivationEmail = async ({
   clientName,
   activationToken,
   propertyAddress,
+  postcode,
 }) => {
   const formattedClientName = capitalizeName(clientName);
   const subject = `Activate Your NJS Client Portal — NJS Property Group`;
   const frontendBase = getFrontendBaseUrl();
   const activationLink = `${frontendBase}/activate?token=${encodeURIComponent(activationToken)}`;
+  const rawAddr = String(propertyAddress || '').trim();
+  const isPlaceholderAddr = /^(uk property|uk property enquiry|subject property|n\/a)$/i.test(rawAddr);
+  const rawPostcode = String(postcode || '').trim();
+  const validPostcode = rawPostcode && rawPostcode.toUpperCase() !== 'N/A' ? rawPostcode : '';
+  const resolvedProperty = !isPlaceholderAddr && rawAddr
+    ? (validPostcode && !rawAddr.toUpperCase().includes(validPostcode.toUpperCase()) ? `${rawAddr}, ${validPostcode}` : rawAddr)
+    : validPostcode;
 
   const html = `
     <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; box-shadow: 0 4px 12px rgba(11, 31, 77, 0.06);">
@@ -1465,7 +1472,7 @@ export const sendPortalActivationEmail = async ({
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Activate Your Portal &amp; Set Your Password</h2>
         <p>Dear ${escapeHtml(formattedClientName)},</p>
-        <p>Your secure NJS Property Group Client Portal account has been created${propertyAddress ? ` regarding <strong>${escapeHtml(propertyAddress)}</strong>` : ''}.</p>
+        <p>Your secure NJS Property Group Client Portal account has been created${resolvedProperty ? ` regarding <strong>${escapeHtml(resolvedProperty)}</strong>` : ''}.</p>
         <p>Your portal allows you to easily:</p>
         <ul style="padding-left: 20px; color: #334155; font-size: 13px; line-height: 1.8;">
           <li>Review and accept your formal RICS survey quote</li>
@@ -1541,7 +1548,7 @@ export const sendPostInspectionUpdateEmail = async ({
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Site Inspection Completed</h2>
         <p>Dear ${escapeHtml(formattedClientName)},</p>
-        <p>Site inspection attended today by your surveyor <strong>${escapeHtml(surveyorName || 'Assigned Chartered Surveyor')}</strong> for <strong>${escapeHtml(propertyAddress || 'your property')}</strong> (${escapeHtml(jobRef || '')}).</p>
+        <p>Site inspection attended today by your surveyor <strong>${escapeHtml(surveyorName || 'Assigned Surveyor')}</strong> for <strong>${escapeHtml(propertyAddress || 'your property')}</strong> (${escapeHtml(jobRef || '')}).</p>
         <p>Findings and photographs are currently being compiled into your formal ${escapeHtml(surveyType || 'RICS Survey Report')}.</p>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${trackUrl}" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13.5px;">Track Live Survey Progress &rarr;</a>
@@ -1603,9 +1610,21 @@ export const sendInspectionWentAheadEmail = async ({
   propertyAddress,
   surveyType,
   surveyorName,
+  reportDueDate = null,
   jobId = null,
 }) => {
   const formattedClientName = capitalizeName(clientName);
+  const formattedDueDate = reportDueDate
+    ? new Date(reportDueDate).toLocaleDateString('en-GB', {
+        timeZone: 'Europe/London',
+        day: '2-digit',
+        month: '2-digit',
+        year: 'numeric',
+      })
+    : null;
+  const dueLine = formattedDueDate
+    ? `The inspection went ahead and your report is due on ${formattedDueDate}.`
+    : 'The inspection went ahead and the report will be with you within 4-5 working days.';
   const subject = `Inspection Confirmed: ${propertyAddress || jobRef} — NJS Property Group`;
   const frontendBase = getFrontendBaseUrl();
   const trackUrl = `${frontendBase}/customer/track-my-survey`;
@@ -1616,10 +1635,9 @@ export const sendInspectionWentAheadEmail = async ({
       <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
         <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Inspection Went Ahead</h2>
         <p>Dear ${escapeHtml(formattedClientName)},</p>
-        <p><strong>The inspection went ahead and the report will be with you within 4-5 working days.</strong></p>
+        <p><strong>${escapeHtml(dueLine)}</strong></p>
         <p>Property: <strong>${escapeHtml(propertyAddress || 'your property')}</strong> (${escapeHtml(jobRef || '')})<br/>
-        Survey Type: ${escapeHtml(surveyType || 'RICS Property Survey')}<br/>
-        Surveyor: ${escapeHtml(surveyorName || 'Assigned Chartered Surveyor')}</p>
+        Survey Type: ${escapeHtml(surveyType || 'RICS Property Survey')}</p>
         <div style="text-align: center; margin: 24px 0;">
           <a href="${trackUrl}" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13.5px;">Track Live Survey Progress &rarr;</a>
         </div>
@@ -1751,6 +1769,86 @@ export const sendBookingReminderEmail = async ({
       html,
       isUnconfigured: sendRes?.provider === 'not_configured',
       error: sendRes?.error || 'Failed to dispatch booking reminder email',
+      jobId,
+    });
+  }
+
+  return {
+    success: true,
+    emailSent: true,
+    messageId: sendRes.messageId || null,
+    error: null,
+    provider: sendRes.provider || 'provider',
+    simulated: false,
+  };
+};
+
+/**
+ * Notify client when their report due date is updated/changed by Admin
+ */
+export const sendReportDueDateChangedEmail = async ({
+  to,
+  clientName,
+  jobRef,
+  propertyAddress,
+  surveyType,
+  dueDateUk,
+  jobId = null,
+}) => {
+  const formattedClientName = capitalizeName(clientName);
+  const subject = `Report Due Date Update (${dueDateUk}) — ${propertyAddress || jobRef}`;
+  const frontendBase = getFrontendBaseUrl();
+  const trackUrl = `${frontendBase}/customer/track-survey`;
+
+  const html = `
+    <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden;">
+      ${buildEmailHeader('NJS PROPERTY GROUP — REPORT UPDATE', 'Report Due Date Updated')}
+      <div style="padding: 28px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+        <h2 style="color: #0B1F4D; font-size: 18px; margin-top: 0;">Update on Your Survey Report</h2>
+        <p>Dear ${escapeHtml(formattedClientName)},</p>
+        <p>This is a quick update regarding your ${escapeHtml(surveyType || 'RICS Survey')} for <strong>${escapeHtml(propertyAddress || 'your property')}</strong> (Ref: <strong>${escapeHtml(jobRef || '')}</strong>).</p>
+        <div style="background: #f8fafc; border: 1px solid #e2e8f0; border-left: 4px solid #0B1F4D; border-radius: 10px; padding: 14px 16px; margin: 18px 0;">
+          <p style="margin: 0; font-size: 14px; color: #0f172a;">
+            Your report will now be due on <strong>${escapeHtml(dueDateUk)}</strong>.
+          </p>
+        </div>
+        <p>Thank you for your patience. You can track the progress of your survey anytime in your client portal, or reply to this email if you have any questions.</p>
+        <p style="margin-top: 20px;">Thank you,<br/><strong>NJS Property Group</strong></p>
+        <div style="text-align: center; margin: 24px 0 8px;">
+          <a href="${trackUrl}" style="background: #0B1F4D; color: #ffffff; padding: 12px 26px; border-radius: 10px; font-weight: 700; text-decoration: none; display: inline-block; font-size: 13.5px;">Track My Survey &rarr;</a>
+        </div>
+      </div>
+      ${buildEmailFooter()}
+    </div>
+  `;
+
+  if (!to || !to.includes('@')) {
+    return await handleUnconfiguredOrFailedEmail({
+      to,
+      subject,
+      html,
+      error: 'Invalid recipient email',
+      jobId,
+    });
+  }
+
+  const sendRes = await sendViaProvider({
+    from: SENDER_EMAIL,
+    to,
+    subject,
+    html,
+    jobId,
+    templateKey: 'REPORT_DUE_DATE_CHANGED',
+    recipientRole: 'CUSTOMER',
+  });
+
+  if (!sendRes?.success) {
+    return await handleUnconfiguredOrFailedEmail({
+      to,
+      subject,
+      html,
+      isUnconfigured: sendRes?.provider === 'not_configured',
+      error: sendRes?.error || 'Failed to dispatch report due date update email',
       jobId,
     });
   }

@@ -97,7 +97,7 @@ export const postQuoteAccept = async (req, res, next) => {
         source: 'Instant Quote Calculator (Manual Review)',
         jobReference: lead.reference,
         summary: `${data.customerName} (${cleanPostcode}) requested manual review for ${lead.serviceType}.`,
-        link: '/admin/leads',
+        link: `/admin/client-file?${new URLSearchParams({ ...(data.customerEmail ? { email: data.customerEmail } : {}), ...(lead?.id ? { leadId: String(lead.id) } : {}), tab: 'overview' }).toString()}`,
       });
 
       sendStage1WelcomeEmail({ lead }).catch(() => {});

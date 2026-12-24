@@ -2,23 +2,26 @@ import bcrypt from 'bcryptjs';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { buildSurveyorProfileData } from './surveyorsController.js';
 
 /**
  * Superadmin Menu 2: Users & Roles
  */
 export const getUsersAndRoles = async (req, res, next) => {
   try {
-    const { role, status, search } = req.query;
-    const where = {
+    const { role, status, search, page, limit } = req.query;
+    const baseWhere = {
       email: { not: { startsWith: 'deleted_' } },
     };
 
-    if (role) where.role = role.toUpperCase();
     if (status && status.toUpperCase() !== 'ALL') {
-      where.status = status.toUpperCase();
+      baseWhere.status = status.toUpperCase();
     } else if (!status) {
-      where.status = { not: 'INACTIVE' };
+      baseWhere.status = { not: 'INACTIVE' };
     }
+
+    const where = { ...baseWhere };
+    if (role) where.role = role.toUpperCase();
     if (search) {
       where.OR = [
         { name: { contains: search } },
@@ -27,105 +30,77 @@ export const getUsersAndRoles = async (req, res, next) => {
       ];
     }
 
-    const users = await prisma.user.findMany({
-      where,
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        phone: true,
-        avatar: true,
-        status: true,
-        createdAt: true,
-        updatedAt: true,
-        surveyorProfile: true,
-        _count: {
-          select: {
-            assignedJobs: true,
-            clientJobs: true,
-          },
+    const selectFields = {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      phone: true,
+      avatar: true,
+      status: true,
+      createdAt: true,
+      updatedAt: true,
+      surveyorProfile: true,
+      _count: {
+        select: {
+          assignedJobs: true,
+          clientJobs: true,
         },
       },
+    };
+
+    const hasPagination = page !== undefined || limit !== undefined;
+    if (hasPagination) {
+      const parsedPage = Math.max(1, parseInt(page, 10) || 1);
+      const parsedLimit = Math.min(100, Math.max(1, parseInt(limit, 10) || 10));
+      const skip = (parsedPage - 1) * parsedLimit;
+
+      const [users, filteredCount, roleGroups] = await Promise.all([
+        prisma.user.findMany({
+          where,
+          select: selectFields,
+          orderBy: { createdAt: 'desc' },
+          skip,
+          take: parsedLimit,
+        }),
+        role || search ? prisma.user.count({ where }) : Promise.resolve(null),
+        prisma.user.groupBy({
+          by: ['role'],
+          where: baseWhere,
+          _count: { _all: true },
+        }),
+      ]);
+
+      const countByRole = roleGroups.reduce((acc, g) => {
+        acc[g.role] = g._count._all;
+        return acc;
+      }, {});
+      const adminCount = countByRole.ADMIN || 0;
+      const surveyorCount = countByRole.SURVEYOR || 0;
+      const customerCount = countByRole.CUSTOMER || 0;
+      const allCount = roleGroups.reduce((sum, g) => sum + g._count._all, 0);
+      const total = filteredCount !== null ? filteredCount : allCount;
+
+      return ApiResponse.success(res, {
+        users,
+        total,
+        page: parsedPage,
+        limit: parsedLimit,
+        totalPages: Math.max(1, Math.ceil(total / parsedLimit)),
+        counts: {
+          all: allCount,
+          super_admin: adminCount,
+          surveyor: surveyorCount,
+          customer: customerCount,
+        },
+      });
+    }
+
+    const users = await prisma.user.findMany({
+      where,
+      select: selectFields,
       orderBy: { createdAt: 'desc' },
     });
-
-    // Auto-sync any customer leads that don't yet have a user record into prisma.user
-    try {
-      const existingEmails = new Set(users.map((u) => (u.email || '').toLowerCase().trim()));
-      const leads = await prisma.lead.findMany({
-        orderBy: { createdAt: 'desc' },
-      });
-
-      const salt = await bcrypt.genSalt(10);
-      const defaultHash = await bcrypt.hash('password123', salt);
-
-      for (const lead of leads) {
-        const cleanEmail = (lead.clientEmail || '').toLowerCase().trim();
-        if (!cleanEmail || existingEmails.has(cleanEmail) || cleanEmail.startsWith('deleted_')) continue;
-
-        try {
-          const newUser = await prisma.user.create({
-            data: {
-              name: lead.clientName || cleanEmail.split('@')[0],
-              email: cleanEmail,
-              password: defaultHash,
-              role: 'CUSTOMER',
-              phone: lead.clientPhone || null,
-              status: 'ACTIVE',
-            },
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              role: true,
-              phone: true,
-              avatar: true,
-              status: true,
-              createdAt: true,
-              updatedAt: true,
-              surveyorProfile: true,
-              _count: {
-                select: {
-                  assignedJobs: true,
-                  clientJobs: true,
-                },
-              },
-            },
-          });
-          users.push(newUser);
-          existingEmails.add(cleanEmail);
-        } catch (uErr) {
-          const existing = await prisma.user.findUnique({
-            where: { email: cleanEmail },
-            select: {
-              id: true,
-              name: true,
-              email: true,
-              role: true,
-              phone: true,
-              avatar: true,
-              status: true,
-              createdAt: true,
-              updatedAt: true,
-              surveyorProfile: true,
-              _count: {
-                select: {
-                  assignedJobs: true,
-                  clientJobs: true,
-                },
-              },
-            },
-          }).catch(() => null);
-          if (existing && !existingEmails.has(cleanEmail)) {
-            users.push(existing);
-            existingEmails.add(cleanEmail);
-          }
-        }
-      }
-    } catch (syncErr) {
-      console.warn('Sync leads to users warning:', syncErr.message);
-    }
 
     return ApiResponse.success(res, { users, total: users.length });
   } catch (error) {
@@ -179,11 +154,21 @@ export const createUser = async (req, res, next) => {
     }
 
     const existing = await prisma.user.findUnique({
-      where: { email: cleanEmail },
+      where: { email_role: { email: cleanEmail, role: normalizedRole } },
     });
     if (existing) {
-      throw ApiError.badRequest('A user with this email address already exists');
+      throw ApiError.badRequest(`A ${normalizedRole.toLowerCase()} account with this email address already exists`);
     }
+
+    const surveyorProfileData = normalizedRole === 'SURVEYOR'
+      ? buildSurveyorProfileData({
+          ...req.body,
+          accreditation: String(accreditation).trim(),
+          postcodesCovered: String(postcodesCovered || 'W, SW, WC').trim(),
+          maxLoad: req.body.maxLoad ?? 8,
+          piiValidated: true,
+        })
+      : null;
 
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(cleanPassword, salt);
@@ -207,10 +192,9 @@ export const createUser = async (req, res, next) => {
           ? {
             surveyorProfile: {
               create: {
-                accreditation: String(accreditation).trim(),
-                postcodesCovered: postcodesCovered || 'W, SW, WC',
                 activeLoad: 0,
                 maxLoad: 8,
+                ...surveyorProfileData,
               },
             },
           }
@@ -224,6 +208,7 @@ export const createUser = async (req, res, next) => {
         phone: true,
         status: true,
         createdAt: true,
+        surveyorProfile: true,
       },
     });
 
@@ -236,13 +221,50 @@ export const createUser = async (req, res, next) => {
 export const updateUser = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const { name, phone, role, status, password } = req.body;
-    const userId = parseInt(id);
+    const { name, email, phone, role, status, password, accreditation, postcodesCovered } = req.body;
+    const userId = parseInt(id, 10);
+
+    const existingUser = await prisma.user.findUnique({
+      where: { id: userId },
+      include: { surveyorProfile: true },
+    });
+    if (!existingUser) {
+      throw ApiError.notFound(`User not found: ${id}`);
+    }
 
     const data = {};
-    if (name) data.name = name;
-    if (phone !== undefined) data.phone = phone;
-    if (role) data.role = role.toUpperCase();
+    if (name !== undefined && String(name).trim()) data.name = String(name).trim();
+    if (phone !== undefined) data.phone = phone ? String(phone).trim() : null;
+
+    let targetRole = existingUser.role;
+    if (role) {
+      const upperRole = String(role).toUpperCase().trim();
+      targetRole = ['ADMIN', 'SUPER_ADMIN'].includes(upperRole)
+        ? 'ADMIN'
+        : (upperRole === 'SURVEYOR' ? 'SURVEYOR' : 'CUSTOMER');
+      data.role = targetRole;
+    }
+
+    let targetEmail = existingUser.email;
+    if (email !== undefined) {
+      const cleanEmail = String(email).trim().toLowerCase();
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        throw ApiError.badRequest('Please provide a valid email address');
+      }
+      targetEmail = cleanEmail;
+      data.email = cleanEmail;
+    }
+
+    if (targetEmail !== existingUser.email || targetRole !== existingUser.role) {
+      const conflict = await prisma.user.findUnique({
+        where: { email_role: { email: targetEmail, role: targetRole } },
+        select: { id: true },
+      });
+      if (conflict && conflict.id !== existingUser.id) {
+        throw ApiError.badRequest(`A ${targetRole.toLowerCase()} account with this email address already exists`);
+      }
+    }
+
     if (status) {
       const upper = status.toUpperCase();
       if (upper.includes('BLOCK') || upper.includes('INACTIVE') || upper.includes('DEACTIVAT')) {
@@ -258,18 +280,65 @@ export const updateUser = async (req, res, next) => {
       data.password = await bcrypt.hash(String(password).trim(), salt);
     }
 
-    const user = await prisma.user.update({
-      where: { id: userId },
-      data,
-      select: {
-        id: true,
-        name: true,
-        email: true,
-        role: true,
-        phone: true,
-        status: true,
-        updatedAt: true,
-      },
+    if ((targetRole === 'ADMIN' || targetRole === 'SURVEYOR') && !existingUser.twoFactorEnabled) {
+      data.twoFactorEnabled = true;
+      data.twoFactorMethod = 'EMAIL';
+      data.require2faSetup = false;
+    }
+
+    const user = await prisma.$transaction(async (tx) => {
+      const updated = await tx.user.update({
+        where: { id: userId },
+        data,
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          phone: true,
+          status: true,
+          updatedAt: true,
+        },
+      });
+
+      if (targetRole === 'SURVEYOR') {
+        const surveyorPatch = buildSurveyorProfileData(req.body);
+        if (!existingUser.surveyorProfile) {
+          await tx.surveyorProfile.create({
+            data: {
+              userId: updated.id,
+              accreditation: surveyorPatch.accreditation || 'Surveyor',
+              postcodesCovered: surveyorPatch.postcodesCovered || 'W, SW, WC',
+              activeLoad: 0,
+              maxLoad: surveyorPatch.maxLoad || 8,
+              piiValidated: true,
+              ...(surveyorPatch.piiExpiryDate !== undefined ? { piiExpiryDate: surveyorPatch.piiExpiryDate } : {}),
+              ...(surveyorPatch.piiPolicyNumber !== undefined ? { piiPolicyNumber: surveyorPatch.piiPolicyNumber } : {}),
+              ...(surveyorPatch.ricsNumber !== undefined ? { ricsNumber: surveyorPatch.ricsNumber } : {}),
+              ...(surveyorPatch.available !== undefined ? { available: surveyorPatch.available } : {}),
+            },
+          });
+        } else if (Object.keys(surveyorPatch).length > 0) {
+          await tx.surveyorProfile.update({
+            where: { userId: updated.id },
+            data: surveyorPatch,
+          });
+        }
+      }
+
+      return tx.user.findUnique({
+        where: { id: updated.id },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          phone: true,
+          status: true,
+          updatedAt: true,
+          surveyorProfile: true,
+        },
+      });
     });
 
     return ApiResponse.success(res, { user }, 'User updated successfully');
@@ -326,78 +395,81 @@ export const deleteUser = async (req, res, next) => {
       throw ApiError.badRequest('The primary administrator account cannot be deleted');
     }
 
-    // Cascade cleanups
-    try {
-      await prisma.surveyorProfile.deleteMany({ where: { userId: targetUser.id } });
-      await prisma.notification.deleteMany({ where: { userId: targetUser.id } });
-      await prisma.customerReview.deleteMany({ where: { userId: targetUser.id } });
-      await prisma.supportTicket.deleteMany({ where: { userId: targetUser.id } });
-      await prisma.auditLog.deleteMany({ where: { userId: targetUser.id } });
-      await prisma.message.deleteMany({ where: { senderId: targetUser.id } });
-      // Unlink any surveyor jobs (never delete surveyor-assigned client jobs when deleting a surveyor)
-      await prisma.job.updateMany({ where: { surveyorId: targetUser.id }, data: { surveyorId: null } });
-    } catch (cleanErr) {
-      console.error('[usersAndRolesController] Error cleaning user relationships:', cleanErr.message);
-    }
-
-    // For CUSTOMER accounts, cascade-delete all their jobs, quotes, terms, invoices, and leads
-    // so re-registering the same email NEVER inherits old completed/paid jobs!
+    // Cascade cleanups & permanent deletion inside a transaction
     const cleanTargetEmail = targetUser.email ? targetUser.email.toLowerCase().trim() : '';
-    if (targetUser.role === 'CUSTOMER') {
-      const userJobs = await prisma.job.findMany({
-        where: {
-          OR: [
-            { clientId: targetUser.id },
-            ...(cleanTargetEmail ? [{ clientEmail: cleanTargetEmail }] : []),
-          ],
-        },
-        select: { id: true },
-      }).catch(() => []);
 
-      for (const uj of userJobs) {
-        try {
-          await prisma.$transaction([
-            prisma.supportTicket.deleteMany({ where: { jobId: uj.id } }),
-            prisma.customerReview.deleteMany({ where: { jobId: uj.id } }),
-            prisma.message.deleteMany({ where: { jobId: uj.id } }),
-            prisma.quote.deleteMany({ where: { jobId: uj.id } }),
-            prisma.term.deleteMany({ where: { jobId: uj.id } }),
-            prisma.invoice.deleteMany({ where: { jobId: uj.id } }),
-            prisma.callLog.deleteMany({ where: { jobId: uj.id } }),
-            prisma.complaintLog.deleteMany({ where: { jobId: uj.id } }),
-            prisma.auditLog.deleteMany({ where: { jobId: uj.id } }),
-            prisma.job.delete({ where: { id: uj.id } }),
-          ]);
-        } catch (jobDelErr) {
-          console.error(`[usersAndRolesController] Failed to delete customer job ${uj.id}:`, jobDelErr.message);
-        }
-      }
+    await prisma.$transaction(async (tx) => {
+      if (targetUser.role === 'CUSTOMER') {
+        const userJobs = await tx.job.findMany({
+          where: {
+            OR: [
+              { clientId: targetUser.id },
+              ...(cleanTargetEmail ? [{ clientEmail: cleanTargetEmail }] : []),
+            ],
+          },
+          select: { id: true, leadId: true },
+        });
+        const jobIds = [...new Set(userJobs.map((j) => j.id))];
+        const linkedLeadIds = [...new Set(userJobs.map((j) => j.leadId).filter(Boolean))];
 
-      if (cleanTargetEmail) {
-        try {
-          await prisma.quote.deleteMany({ where: { inclusions: { contains: cleanTargetEmail } } });
-          await prisma.lead.deleteMany({ where: { clientEmail: cleanTargetEmail } });
-        } catch (leadDelErr) {
-          console.error('[usersAndRolesController] Failed to delete customer quotes/leads:', leadDelErr.message);
+        if (jobIds.length) {
+          await tx.customerReview.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.supportTicket.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.activityEvent.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.emailLog.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.callLog.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.complaintLog.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.appointment.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.term.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.invoice.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.quote.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.message.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.auditLog.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.document.deleteMany({ where: { jobId: { in: jobIds } } });
+          await tx.conversation.updateMany({ where: { jobId: { in: jobIds } }, data: { jobId: null } });
+          await tx.job.deleteMany({ where: { id: { in: jobIds } } });
         }
-      }
-    } else {
-      try {
-        await prisma.job.updateMany({ where: { clientId: targetUser.id }, data: { clientId: null } });
+
+        const leadsToDelete = await tx.lead.findMany({
+          where: {
+            OR: [
+              ...(linkedLeadIds.length ? [{ id: { in: linkedLeadIds } }] : []),
+              ...(cleanTargetEmail ? [{ clientEmail: cleanTargetEmail }] : []),
+            ],
+          },
+          select: { id: true },
+        });
+        const leadIds = [...new Set(leadsToDelete.map((l) => l.id))];
+        if (leadIds.length) {
+          await tx.job.updateMany({ where: { leadId: { in: leadIds } }, data: { leadId: null } });
+          await tx.activityEvent.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.emailLog.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.callLog.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.complaintLog.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.quote.deleteMany({ where: { leadId: { in: leadIds } } });
+          await tx.lead.deleteMany({ where: { id: { in: leadIds } } });
+        }
+
         if (cleanTargetEmail) {
-          await prisma.lead.deleteMany({ where: { clientEmail: cleanTargetEmail } });
+          await tx.contact.deleteMany({ where: { email: cleanTargetEmail } });
         }
-      } catch (staffDelErr) {
-        console.error('[usersAndRolesController] Failed to unlink staff jobs/leads:', staffDelErr.message);
+      } else {
+        await tx.surveyorProfile.deleteMany({ where: { userId: targetUser.id } });
+        await tx.job.updateMany({ where: { surveyorId: targetUser.id }, data: { surveyorId: null } });
+        await tx.job.updateMany({ where: { clientId: targetUser.id }, data: { clientId: null } });
+        await tx.conversation.updateMany({ where: { assignedToId: targetUser.id }, data: { assignedToId: null } });
       }
-    }
 
-    // Delete user from database
-    await prisma.user.delete({ where: { id: targetUser.id } }).catch(async () => {
-      await prisma.user.update({
-        where: { id: targetUser.id },
-        data: { status: 'INACTIVE', email: `deleted_${Date.now()}_${targetUser.email}` },
-      });
+      await tx.notification.deleteMany({ where: { userId: targetUser.id } });
+      await tx.customerReview.deleteMany({ where: { userId: targetUser.id } });
+      await tx.supportTicket.deleteMany({ where: { userId: targetUser.id } });
+      await tx.auditLog.deleteMany({ where: { userId: targetUser.id } });
+      await tx.message.deleteMany({ where: { senderId: targetUser.id } });
+      await tx.conversation.deleteMany({ where: { customerId: targetUser.id } });
+      await tx.passwordResetToken.deleteMany({ where: { userId: targetUser.id } });
+      await tx.userPreference.deleteMany({ where: { userId: targetUser.id } });
+
+      await tx.user.delete({ where: { id: targetUser.id } });
     });
 
     return ApiResponse.success(res, null, 'User account removed successfully');

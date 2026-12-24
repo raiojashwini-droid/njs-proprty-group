@@ -25,11 +25,26 @@ export const getCustomerQuotations = async (req, res, next) => {
         status: { in: ['SENT', 'ACCEPTED'] },
         OR: [
           ...(userId ? [{ job: { clientId: userId } }] : []),
-          ...(isVerifiedCustomer ? [{ jobId: null, lead: { clientEmail: userEmail } }] : []),
+          ...(isVerifiedCustomer
+            ? [
+                { job: { clientId: null, clientEmail: userEmail } },
+                { job: { clientId: null }, lead: { clientEmail: userEmail } },
+                { jobId: null, lead: { clientEmail: userEmail } },
+              ]
+            : []),
         ],
       },
       include: {
-        job: { select: CUSTOMER_JOB_SELECT },
+        job: {
+          select: {
+            ...CUSTOMER_JOB_SELECT,
+            cancelled: true,
+            cancellationReason: true,
+            terms: {
+              select: { id: true, signed: true, documentTitle: true },
+            },
+          },
+        },
         lead: {
           select: {
             id: true,
@@ -105,6 +120,16 @@ export const getCustomerQuotations = async (req, res, next) => {
       const vatAmount = hasFee ? (q.vatAmount ? Number(q.vatAmount) : Math.round(((rawTotal || (baseFee * 1.2)) - baseFee) * 100) / 100) : null;
       const totalAmount = hasFee ? (rawTotal || Math.round((baseFee + vatAmount) * 100) / 100) : null;
 
+      const jobStageUpper = String(q.job?.stage || '').toUpperCase();
+      const hasSignedTerms =
+        q.status === 'ACCEPTED' &&
+        (Boolean(
+          q.job?.terms?.some(
+            (t) => t.signed && !String(t.documentTitle || '').toUpperCase().startsWith('[SUPERSEDED]')
+          )
+        ) ||
+          ['TERMS_SIGNED', 'PAID', 'BOOKED', 'INSPECTED', 'DRAFTING', 'IN_PROGRESS', 'QA_REVIEW', 'REPORT_READY', 'RELEASED', 'COMPLETE', 'COMPLETED'].includes(jobStageUpper));
+
       return {
         id: q.id,
         numericId: q.id,
@@ -121,8 +146,11 @@ export const getCustomerQuotations = async (req, res, next) => {
         net: hasFee ? `£${baseFee.toFixed(2)}` : 'Pending Estimation',
         vat: hasFee ? `£${vatAmount.toFixed(2)}` : '—',
         total: hasFee ? `£${totalAmount.toFixed(2)}` : 'Pending Quotation',
-        status: q.status === 'ACCEPTED' ? 'Quotation Accepted' : hasFee ? 'Open Proposal' : 'Under Review by NJS Practice',
+        status: q.job?.cancelled ? 'Cancelled' : q.status === 'ACCEPTED' ? 'Quotation Accepted' : hasFee ? 'Open Proposal' : 'Under Review by NJS Practice',
         isAccepted: q.status === 'ACCEPTED',
+        cancelled: Boolean(q.job?.cancelled),
+        cancellationReason: q.job?.cancellationReason || null,
+        termsStatus: hasSignedTerms ? 'Signed' : 'Pending',
         date: q.createdAt ? new Date(q.createdAt).toLocaleDateString('en-GB') : new Date().toLocaleDateString('en-GB'),
         validUntil: q.validUntil ? `Valid until ${new Date(q.validUntil).toLocaleDateString('en-GB')}` : hasFee ? '14 Days Remaining' : 'Pending Fee Review',
         rawQuote: toCustomerQuoteDTO(q),
@@ -201,6 +229,10 @@ export const acceptCustomerQuotation = async (req, res, next) => {
 
     if (!quote || quote.deletedAt || !isOwner) {
       throw ApiError.notFound('Quotation not found.');
+    }
+
+    if (quote.job?.cancelled) {
+      throw ApiError.badRequest('This survey job has been cancelled and cannot be progressed.');
     }
 
     // 3. Status validity & idempotency
@@ -409,7 +441,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       }
 
       return { jobId: activeJobId, quote: updatedQuote };
-    });
+    }, { maxWait: 15000, timeout: 60000 });
 
     const activeJobId = transactionResult.jobId;
 
@@ -461,11 +493,22 @@ export const acceptCustomerQuotation = async (req, res, next) => {
 
     await notifyAdmins('QUOTE_ACCEPTED', {
       customerName: clientName,
+      customerEmail: recipientEmail || undefined,
+      jobId: activeJobId,
+      leadId: quote.leadId || null,
       jobReference: quote.job?.reference || quoteRef,
       amount: `£${totalAmountStr}`,
       summary: `Client accepted quotation ${quoteRef} for ${propertyAddress}. Next: send Terms of Engagement.`,
-      link: '/admin/quotes',
-    }, { skipEmail: true }).catch((err) => {
+      link: (() => {
+        const qs = new URLSearchParams();
+        if (recipientEmail) qs.set('email', recipientEmail);
+        if (activeJobId) qs.set('jobId', String(activeJobId));
+        if (quote.leadId) qs.set('leadId', String(quote.leadId));
+        qs.set('tab', 'quotes');
+        const query = qs.toString();
+        return query ? `/admin/client-file?${query}` : '/admin/quotes';
+      })(),
+    }, { skipEmail: !combineAcceptAndSign }).catch((err) => {
       console.error('[Admin Quote Accepted Notification error]:', err.message);
     });
 

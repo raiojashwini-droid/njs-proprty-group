@@ -2,6 +2,8 @@ import fs from 'fs';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
+import { sendReportReadyEmail } from '../services/emailService.js';
+import { logActivity } from '../services/activityService.js';
 import {
   ALLOWED_MIMES_BY_DOC_TYPE,
   DOCUMENT_TYPES,
@@ -209,6 +211,66 @@ export const uploadProtectedDocument = async (req, res, next) => {
     });
 
     const downloadUrl = buildDocumentDownloadUrl(doc.id);
+    let emailSent = false;
+
+    if (req.user.role === 'ADMIN' && docType === 'REPORT_FINAL' && doc.visibleToCustomer && job?.id) {
+      const now = new Date();
+      const fullJob = await prisma.job.findUnique({ where: { id: job.id } });
+      if (fullJob) {
+        await prisma.job.update({
+          where: { id: fullJob.id },
+          data: {
+            reportPdfUrl: downloadUrl,
+            reportGeneratedAt: fullJob.reportGeneratedAt || now,
+            qaApprovedAt: now,
+            qaApprovedBy: req.user.name || req.user.email,
+            stage: 'COMPLETE',
+          },
+        });
+
+        try {
+          if (fullJob.clientEmail && fullJob.clientEmail.includes('@')) {
+            const absPath = resolveStoragePath(doc.storagePath);
+            const attachments =
+              absPath && fs.existsSync(absPath)
+                ? [
+                    {
+                      filename: sanitizeDownloadFilename(doc.originalName || 'Survey_Report.pdf'),
+                      path: absPath,
+                      contentType: 'application/pdf',
+                    },
+                  ]
+                : [];
+            const emailRes = await sendReportReadyEmail({
+              to: fullJob.clientEmail,
+              clientName: fullJob.clientName || 'Valued Client',
+              jobRef: fullJob.reference,
+              propertyAddress: fullJob.propertyAddress || 'Subject Property',
+              surveyType: fullJob.serviceType || 'RICS Level 2 Home Survey',
+              reportPdfUrl: downloadUrl,
+              attachments,
+              jobId: fullJob.id,
+              leadId: fullJob.leadId,
+            });
+            emailSent = Boolean(emailRes?.success);
+          }
+        } catch (emailErr) {
+          console.error('[uploadProtectedDocument sendReportReadyEmail error]:', emailErr?.message);
+        }
+
+        if (emailSent) {
+          await logActivity({
+            jobId: fullJob.id,
+            leadId: fullJob.leadId,
+            actorType: 'ADMIN',
+            actorId: req.user.id,
+            type: 'REPORT_ISSUED',
+            title: 'Report Issued & Completed',
+            summary: `Final report uploaded and emailed to ${fullJob.clientEmail || 'client'} by ${req.user.name || req.user.email}.`,
+          }).catch((err) => console.error('[uploadProtectedDocument logActivity error]:', err?.message));
+        }
+      }
+    }
 
     return ApiResponse.created(
       res,
@@ -222,9 +284,63 @@ export const uploadProtectedDocument = async (req, res, next) => {
         size: doc.size,
         url: downloadUrl,
         downloadUrl,
+        emailSent,
       },
       'Document uploaded securely'
     );
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * DELETE /api/v1/documents/:id
+ * Admin-only deletion of an uploaded document (disk file + DB record).
+ */
+export const deleteProtectedDocument = async (req, res, next) => {
+  try {
+    const docId = parseInt(req.params.id, 10);
+    if (!docId || Number.isNaN(docId)) {
+      throw ApiError.badRequest('Invalid document ID');
+    }
+
+    const doc = await prisma.document.findUnique({ where: { id: docId } });
+    if (!doc) {
+      throw ApiError.notFound('Document not found');
+    }
+
+    if (doc.storagePath) {
+      try {
+        const absPath = resolveStoragePath(doc.storagePath);
+        cleanupFile(absPath);
+      } catch {
+        // ignore missing file on disk
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      await tx.reportVersion.deleteMany({ where: { documentId: docId } }).catch(() => {});
+      if (doc.jobId) {
+        const expectedUrl = buildDocumentDownloadUrl(docId);
+        await tx.job.updateMany({
+          where: { id: doc.jobId, reportPdfUrl: expectedUrl },
+          data: { reportPdfUrl: null },
+        });
+      }
+      await tx.document.delete({ where: { id: docId } });
+    });
+
+    if (doc.jobId) {
+      await logActivity({
+        jobId: doc.jobId,
+        type: 'DOCUMENT_DELETED',
+        actorType: 'ADMIN',
+        actorId: req.user?.id || null,
+        summary: `Document "${doc.originalName}" (${doc.type}) deleted by ${req.user?.name || req.user?.email || 'Admin'}.`,
+      }).catch(() => {});
+    }
+
+    return ApiResponse.success(res, { deletedId: docId }, 'Document deleted');
   } catch (error) {
     next(error);
   }

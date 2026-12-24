@@ -1,5 +1,7 @@
 import { z } from 'zod';
+import PDFDocument from 'pdfkit';
 import { prisma } from '../config/db.js';
+import { getSecondarySurveyorsMap, setSecondarySurveyor } from '../services/availabilityService.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import {
@@ -10,6 +12,35 @@ import {
 import { getActiveEmailProvider, sendViaProvider } from '../services/emailProvider.js';
 import { logActivity, getTimelineForJob } from '../services/activityService.js';
 
+const LOOKUP_CACHE_TTL_MS = 60_000;
+let jobFileLookupsCache = { expiresAt: 0, data: null };
+
+async function getJobFileLookups() {
+  if (jobFileLookupsCache.data && Date.now() < jobFileLookupsCache.expiresAt) {
+    return jobFileLookupsCache.data;
+  }
+  const [companies, surveyors, contacts] = await Promise.all([
+    prisma.company.findMany({
+      where: { status: 'ACTIVE' },
+      select: { id: true, name: true, type: true, branchName: true, contactName: true, contactPhone: true, contactEmail: true },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.user.findMany({
+      where: { role: 'SURVEYOR', status: 'ACTIVE' },
+      select: { id: true, name: true, email: true },
+      orderBy: { name: 'asc' },
+    }),
+    prisma.contact.findMany({
+      select: { id: true, name: true, email: true, phone: true, type: true, companyId: true },
+      orderBy: { name: 'asc' },
+      take: 200,
+    }),
+  ]);
+  const data = { companies, surveyors, contacts };
+  jobFileLookupsCache = { expiresAt: Date.now() + LOOKUP_CACHE_TTL_MS, data };
+  return data;
+}
+
 const inlinePatchSchema = z
   .object({
     clientName: z.string().trim().min(1).max(191).optional(),
@@ -19,14 +50,18 @@ const inlinePatchSchema = z
     postcode: z.string().trim().min(2).max(16).optional(),
     serviceType: z.string().trim().min(1).max(191).optional(),
     fee: z.union([z.number(), z.string()]).optional(),
+    totalIncVat: z.union([z.number(), z.string()]).optional(),
+    vatRate: z.union([z.number(), z.string()]).optional(),
     inspectionDate: z.string().nullable().optional(),
     inspectionTime: z.string().trim().max(64).nullable().optional(),
     surveyorId: z.union([z.number().int().positive(), z.null()]).optional(),
+    secondarySurveyorId: z.union([z.number().int().positive(), z.null()]).optional(),
     companyId: z.union([z.number().int().positive(), z.null()]).optional(),
     propertyId: z.union([z.number().int().positive(), z.null()]).optional(),
     contactId: z.union([z.number().int().positive(), z.null()]).optional(),
     agentCompanyId: z.union([z.number().int().positive(), z.null()]).optional(),
     agentContactId: z.union([z.number().int().positive(), z.null()]).optional(),
+    estateAgentCompanyName: z.string().trim().max(191).nullable().optional(),
     estateAgentName: z.string().trim().max(191).nullable().optional(),
     estateAgentPhone: z.string().trim().max(64).nullable().optional(),
     estateAgentEmail: z.string().trim().max(191).nullable().optional(),
@@ -46,7 +81,7 @@ const inlinePatchSchema = z
 
 const noteSchema = z.object({
   noteType: z.enum(['INTERNAL', 'ACCESS']).default('INTERNAL'),
-  content: z.string().trim().min(1, 'Note content is required').max(4000),
+  content: z.string().trim().min(1, 'Note content is required').max(50000),
 });
 
 const manualPaymentSchema = z.object({
@@ -75,96 +110,116 @@ export const getJobFile = async (req, res, next) => {
       throw ApiError.badRequest('Invalid job ID');
     }
 
-    const job = await prisma.job.findUnique({
-      where: { id: jobId },
-      include: {
-        client: { select: { id: true, name: true, email: true, phone: true, status: true } },
-        surveyor: {
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            phone: true,
-            surveyorProfile: true,
-          },
-        },
-        company: true,
-        property: true,
-        contact: true,
-        agentCompany: true,
-        agentContact: true,
-        lead: { include: { sourceData: true } },
-        quotes: {
-          where: { deletedAt: null },
-          orderBy: { createdAt: 'desc' },
-        },
-        terms: { orderBy: { createdAt: 'desc' } },
-        invoices: {
-          include: {
-            payments: {
-              include: { recordedBy: { select: { id: true, name: true } } },
-              orderBy: { date: 'desc' },
+    const [
+      coreJob,
+      quotes,
+      terms,
+      invoices,
+      documents,
+      jobNotes,
+      callLogs,
+      complaints,
+      auditTimeline,
+      appointments,
+      reportVersions,
+      conversations,
+      lookups,
+    ] = await Promise.all([
+      prisma.job.findUnique({
+        where: { id: jobId },
+        include: {
+          client: { select: { id: true, name: true, email: true, phone: true, status: true } },
+          surveyor: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+              phone: true,
+              surveyorProfile: true,
             },
-            refunds: { orderBy: { createdAt: 'desc' } },
           },
-          orderBy: { createdAt: 'desc' },
+          company: true,
+          property: true,
+          contact: true,
+          agentCompany: true,
+          agentContact: true,
+          lead: { include: { sourceData: true } },
         },
-        documents: {
-          include: { uploadedBy: { select: { id: true, name: true, role: true } } },
-          orderBy: { createdAt: 'desc' },
-        },
-        jobNotes: {
-          orderBy: { createdAt: 'desc' },
-        },
-        callLogs: { orderBy: { callTime: 'desc' } },
-        complaints: { orderBy: { createdAt: 'desc' } },
-        auditTimeline: {
-          include: { user: { select: { id: true, name: true, role: true } } },
-          orderBy: { createdAt: 'desc' },
-        },
-        appointments: { orderBy: { start: 'desc' } },
-        reportVersions: { orderBy: { version: 'desc' } },
-        conversations: {
-          include: {
-            messages: { orderBy: { createdAt: 'asc' } },
+      }),
+      prisma.quote.findMany({ where: { jobId, deletedAt: null }, orderBy: { createdAt: 'desc' } }),
+      prisma.term.findMany({ where: { jobId }, orderBy: { createdAt: 'desc' } }),
+      prisma.invoice.findMany({
+        where: { jobId },
+        include: {
+          payments: {
+            include: { recordedBy: { select: { id: true, name: true } } },
+            orderBy: { date: 'desc' },
           },
-          orderBy: { lastMessageAt: 'desc' },
+          refunds: { orderBy: { createdAt: 'desc' } },
         },
-      },
-    });
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.document.findMany({
+        where: { jobId },
+        include: { uploadedBy: { select: { id: true, name: true, role: true } } },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.jobNote.findMany({ where: { jobId }, orderBy: { createdAt: 'desc' } }),
+      prisma.callLog.findMany({ where: { jobId }, orderBy: { callTime: 'desc' } }),
+      prisma.complaintLog.findMany({ where: { jobId }, orderBy: { createdAt: 'desc' } }),
+      prisma.auditLog.findMany({
+        where: { jobId },
+        include: { user: { select: { id: true, name: true, role: true } } },
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      prisma.appointment.findMany({ where: { jobId }, orderBy: { start: 'desc' } }),
+      prisma.reportVersion.findMany({ where: { jobId }, orderBy: { version: 'desc' } }),
+      prisma.conversation.findMany({
+        where: { jobId },
+        include: {
+          messages: { orderBy: { createdAt: 'asc' } },
+        },
+        orderBy: { lastMessageAt: 'desc' },
+      }),
+      getJobFileLookups(),
+    ]);
 
-    if (!job) {
+    if (!coreJob) {
       throw ApiError.notFound(`Job #${jobId} not found`);
     }
+
+    const job = {
+      ...coreJob,
+      quotes,
+      terms,
+      invoices,
+      documents,
+      jobNotes,
+      callLogs,
+      complaints,
+      auditTimeline,
+      appointments,
+      reportVersions,
+      conversations,
+    };
 
     if (req.user.role === 'SURVEYOR' && job.surveyorId !== req.user.id) {
       throw ApiError.forbidden('You can only view Job Files assigned to you');
     }
 
-    // P35: Mark linked lead as viewed when an ADMIN opens the Job File
+    // P35: Mark linked lead as viewed when an ADMIN opens the Job File (non-blocking)
     if (req.user.role === 'ADMIN' && job.leadId && job.lead && !job.lead.viewedAt) {
-      await prisma.lead.update({
-        where: { id: job.leadId },
-        data: { viewedAt: new Date(), viewedById: req.user.id },
-      });
+      prisma.lead
+        .update({
+          where: { id: job.leadId },
+          data: { viewedAt: new Date(), viewedById: req.user.id },
+        })
+        .catch(() => {});
     }
 
-    const [companies, surveyors, contacts, emails] = await Promise.all([
-      prisma.company.findMany({
-        where: { status: 'ACTIVE' },
-        select: { id: true, name: true, type: true, branchName: true, contactName: true, contactPhone: true, contactEmail: true },
-        orderBy: { name: 'asc' },
-      }),
-      prisma.user.findMany({
-        where: { role: 'SURVEYOR', status: 'ACTIVE' },
-        select: { id: true, name: true, email: true },
-        orderBy: { name: 'asc' },
-      }),
-      prisma.contact.findMany({
-        select: { id: true, name: true, email: true, phone: true, type: true, companyId: true },
-        orderBy: { name: 'asc' },
-        take: 200,
-      }),
+    const { companies, surveyors, contacts } = lookups;
+    const [emails, activityTimeline] = await Promise.all([
       prisma.emailLog.findMany({
         where: {
           OR: [
@@ -174,18 +229,28 @@ export const getJobFile = async (req, res, next) => {
           ],
         },
         orderBy: { sentAt: 'desc' },
-        take: 100,
+        take: 50,
       }),
+      req.user.role === 'ADMIN'
+        ? getTimelineForJob({ jobId, leadId: job.leadId })
+        : Promise.resolve(undefined),
     ]);
 
-    const activityTimeline =
-      req.user.role === 'ADMIN'
-        ? await getTimelineForJob({ jobId, leadId: job.leadId })
-        : undefined;
+    const secondaryMap = await getSecondarySurveyorsMap();
+    const secId = secondaryMap[String(job.id)] || null;
+    const secSurveyor = secId ? surveyors.find((s) => s.id === Number(secId)) || null : null;
+    const enrichedJob = {
+      ...job,
+      ...(req.user.role === 'SURVEYOR'
+        ? { notes: (job.notes || []).filter((n) => String(n.noteType || '').toUpperCase() !== 'INTERNAL') }
+        : {}),
+      secondarySurveyorId: secId ? Number(secId) : null,
+      secondarySurveyor: secSurveyor,
+    };
 
     const activeProvider = getActiveEmailProvider();
     return ApiResponse.success(res, {
-      job,
+      job: enrichedJob,
       companies,
       surveyors,
       contacts,
@@ -261,6 +326,7 @@ export const inlineUpdateJobFile = async (req, res, next) => {
       'contactId',
       'agentCompanyId',
       'agentContactId',
+      'estateAgentCompanyName',
       'estateAgentName',
       'estateAgentPhone',
       'estateAgentEmail',
@@ -276,6 +342,11 @@ export const inlineUpdateJobFile = async (req, res, next) => {
       'specialInstructions',
       'clientAccessNote',
     ];
+
+    if (payload.secondarySurveyorId !== undefined) {
+      await setSecondarySurveyor(jobId, payload.secondarySurveyorId);
+      changeDiffs.push(`secondarySurveyorId: '${payload.secondarySurveyorId ?? ''}'`);
+    }
 
     for (const field of directFields) {
       if (payload[field] !== undefined) {
@@ -303,6 +374,25 @@ export const inlineUpdateJobFile = async (req, res, next) => {
 
     let feePropagation = null;
     let newFee = null;
+    let requestedVatRate = null;
+    let requestedTotalIncVat = null;
+
+    if (payload.vatRate !== undefined) {
+      const vr = Number(payload.vatRate);
+      if (!Number.isFinite(vr) || vr < 0 || vr > 100) {
+        throw ApiError.badRequest('VAT rate must be between 0 and 100');
+      }
+      requestedVatRate = Math.round(vr * 100) / 100;
+    }
+
+    if (payload.totalIncVat !== undefined) {
+      const t = Number(payload.totalIncVat);
+      if (!Number.isFinite(t) || t < 0) {
+        throw ApiError.badRequest('Total inc VAT must be a non-negative number');
+      }
+      requestedTotalIncVat = Math.round(t * 100) / 100;
+    }
+
     if (payload.fee !== undefined) {
       const n = Number(payload.fee);
       if (!Number.isFinite(n) || n < 0) {
@@ -320,63 +410,84 @@ export const inlineUpdateJobFile = async (req, res, next) => {
         });
       }
 
-      if (newFee !== null) {
+      if (newFee !== null || requestedTotalIncVat !== null || requestedVatRate !== null) {
         const latestQuote = existing.quotes[0] || null;
         const hasPaidInvoice = existing.invoices.some((i) => i.status === 'PAID');
-        const vatRate = latestQuote ? Number(latestQuote.vatRate) : 20;
-        const vatAmount = Math.round(newFee * (vatRate / 100) * 100) / 100;
-        const totalAmount = Math.round((newFee + vatAmount) * 100) / 100;
+        const vatRate = requestedVatRate !== null ? requestedVatRate : (latestQuote ? Number(latestQuote.vatRate) : 20);
 
-        if (!latestQuote) {
-          const created = await tx.quote.create({
-            data: {
-              reference: `Q-${existing.reference}-R1`,
-              jobId,
-              leadId: existing.leadId,
-              baseFee: newFee,
-              vatRate,
-              vatAmount,
-              totalAmount,
-              status: 'DRAFT',
-            },
-          });
-          feePropagation = { action: 'CREATED_DRAFT_QUOTE', quoteId: created.id, paidInvoiceUntouched: hasPaidInvoice };
-          changeDiffs.push(`fee: 'none' -> '${newFee.toFixed(2)}' (draft quote created)`);
-        } else if (latestQuote.status === 'DRAFT') {
-          const oldFee = Number(latestQuote.baseFee);
-          if (oldFee !== newFee) {
-            await tx.quote.update({
-              where: { id: latestQuote.id },
-              data: { baseFee: newFee, vatAmount, totalAmount },
-            });
-            feePropagation = { action: 'UPDATED_DRAFT_QUOTE', quoteId: latestQuote.id, paidInvoiceUntouched: hasPaidInvoice };
-            changeDiffs.push(`fee: '${oldFee.toFixed(2)}' -> '${newFee.toFixed(2)}' (draft quote updated)`);
-          }
-        } else {
-          // Already issued/sent/accepted: create a revision, never silently overwrite a paid invoice
-          const oldFee = Number(latestQuote.baseFee);
-          if (oldFee !== newFee) {
-            const revNum = existing.quotes.length + 1;
+        let computedBaseFee = newFee;
+        let vatAmount = 0;
+        let totalAmount = 0;
+
+        if (requestedTotalIncVat !== null) {
+          totalAmount = requestedTotalIncVat;
+          computedBaseFee = Math.round((totalAmount / (1 + vatRate / 100)) * 100) / 100;
+          vatAmount = Math.round((totalAmount - computedBaseFee) * 100) / 100;
+        } else if (computedBaseFee !== null) {
+          vatAmount = Math.round(computedBaseFee * (vatRate / 100) * 100) / 100;
+          totalAmount = Math.round((computedBaseFee + vatAmount) * 100) / 100;
+        } else if (latestQuote) {
+          computedBaseFee = Number(latestQuote.baseFee);
+          vatAmount = Math.round(computedBaseFee * (vatRate / 100) * 100) / 100;
+          totalAmount = Math.round((computedBaseFee + vatAmount) * 100) / 100;
+        }
+
+        if (computedBaseFee !== null) {
+          if (!latestQuote) {
             const created = await tx.quote.create({
               data: {
-                reference: `Q-${existing.reference}-R${revNum}-${Date.now().toString().slice(-4)}`,
+                reference: `Q-${existing.reference}-R1`,
                 jobId,
                 leadId: existing.leadId,
-                baseFee: newFee,
+                baseFee: computedBaseFee,
                 vatRate,
                 vatAmount,
                 totalAmount,
                 status: 'DRAFT',
               },
             });
-            feePropagation = {
-              action: 'CREATED_REVISION_QUOTE',
-              quoteId: created.id,
-              paidInvoiceUntouched: hasPaidInvoice,
-            };
-            changeDiffs.push(
-              `fee: '${oldFee.toFixed(2)}' -> '${newFee.toFixed(2)}' (revision ${created.reference} created${hasPaidInvoice ? '; paid invoice preserved' : ''})`
-            );
+            feePropagation = { action: 'CREATED_DRAFT_QUOTE', quoteId: created.id, paidInvoiceUntouched: hasPaidInvoice };
+            changeDiffs.push(`fee: 'none' -> '${computedBaseFee.toFixed(2)}' (inc VAT '${totalAmount.toFixed(2)}' @ ${vatRate}%, draft quote created)`);
+          } else if (latestQuote.status === 'DRAFT') {
+            const oldFee = Number(latestQuote.baseFee);
+            const oldVatRate = Number(latestQuote.vatRate);
+            const oldTotal = Number(latestQuote.totalAmount);
+            if (oldFee !== computedBaseFee || oldVatRate !== vatRate || oldTotal !== totalAmount) {
+              await tx.quote.update({
+                where: { id: latestQuote.id },
+                data: { baseFee: computedBaseFee, vatRate, vatAmount, totalAmount },
+              });
+              feePropagation = { action: 'UPDATED_DRAFT_QUOTE', quoteId: latestQuote.id, paidInvoiceUntouched: hasPaidInvoice };
+              changeDiffs.push(`fee: '${oldFee.toFixed(2)}' -> '${computedBaseFee.toFixed(2)}' (inc VAT '${totalAmount.toFixed(2)}' @ ${vatRate}%, draft quote updated)`);
+            }
+          } else {
+            // Already issued/sent/accepted: create a revision, never silently overwrite a paid invoice
+            const oldFee = Number(latestQuote.baseFee);
+            const oldVatRate = Number(latestQuote.vatRate);
+            const oldTotal = Number(latestQuote.totalAmount);
+            if (oldFee !== computedBaseFee || oldVatRate !== vatRate || oldTotal !== totalAmount) {
+              const revNum = existing.quotes.length + 1;
+              const created = await tx.quote.create({
+                data: {
+                  reference: `Q-${existing.reference}-R${revNum}-${Date.now().toString().slice(-4)}`,
+                  jobId,
+                  leadId: existing.leadId,
+                  baseFee: computedBaseFee,
+                  vatRate,
+                  vatAmount,
+                  totalAmount,
+                  status: 'DRAFT',
+                },
+              });
+              feePropagation = {
+                action: 'CREATED_REVISION_QUOTE',
+                quoteId: created.id,
+                paidInvoiceUntouched: hasPaidInvoice,
+              };
+              changeDiffs.push(
+                `fee: '${oldFee.toFixed(2)}' -> '${computedBaseFee.toFixed(2)}' (inc VAT '${totalAmount.toFixed(2)}' @ ${vatRate}%, revision ${created.reference} created${hasPaidInvoice ? '; paid invoice preserved' : ''})`
+              );
+            }
           }
         }
       }
@@ -471,12 +582,130 @@ export const addJobNote = async (req, res, next) => {
       type: 'NOTE_ADDED',
       actorType: req.user.role,
       actorId: req.user.id,
-      summary: `${req.user.name || req.user.email} added ${parsed.data.noteType} note`,
+      summary: parsed.data.content.slice(0, 440),
       dedupeKey: `note-${note.id}`,
-      metadata: { noteId: note.id, noteType: parsed.data.noteType },
+      metadata: { noteId: note.id, noteType: parsed.data.noteType, fullNote: parsed.data.content, authorName: req.user.name || req.user.email },
     }).catch(() => {});
 
     return ApiResponse.created(res, { note }, 'Note added');
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * PATCH /api/v1/survey-jobs/:id/notes/:noteId
+ * Edit an existing INTERNAL or ACCESS job note.
+ */
+export const updateJobNote = async (req, res, next) => {
+  try {
+    const jobId = parseInt(req.params.id, 10);
+    const noteId = parseInt(req.params.noteId, 10);
+    if (Number.isNaN(jobId) || jobId <= 0 || Number.isNaN(noteId) || noteId <= 0) {
+      throw ApiError.badRequest('Invalid job ID or note ID');
+    }
+
+    const content = String(req.body?.content || '').trim();
+    if (!content) {
+      throw ApiError.badRequest('Note content cannot be empty');
+    }
+
+    const job = await prisma.job.findUnique({ where: { id: jobId } });
+    if (!job) throw ApiError.notFound(`Job #${jobId} not found`);
+
+    if (req.user.role === 'SURVEYOR' && job.surveyorId !== req.user.id) {
+      throw ApiError.forbidden('You can only edit notes on jobs assigned to you');
+    }
+
+    const existingNote = await prisma.jobNote.findFirst({ where: { id: noteId, jobId } });
+    if (!existingNote) throw ApiError.notFound(`Note #${noteId} not found for this job`);
+
+    const note = await prisma.$transaction(async (tx) => {
+      const updated = await tx.jobNote.update({
+        where: { id: noteId },
+        data: { content },
+      });
+      await tx.auditLog.create({
+        data: {
+          jobId,
+          userId: req.user.id,
+          action: 'JOB_NOTE_UPDATED',
+          details: `${req.user.name || req.user.email} updated ${existingNote.noteType} note #${noteId}`,
+        },
+      });
+      return updated;
+    });
+
+    // Keep linked ActivityEvent in sync with JobNote edit
+    try {
+      const candidateEvents = await prisma.activityEvent.findMany({
+        where: { jobId, type: { in: ['NOTE_ADDED', 'INTERNAL_NOTE'] } },
+        take: 50,
+      });
+      const linked = candidateEvents.find((ev) => {
+        const m = ev.metadata && typeof ev.metadata === 'object' ? ev.metadata : {};
+        return Number(m.noteId) === noteId || Number(m.jobNoteId) === noteId;
+      });
+      if (linked) {
+        const prevMeta = linked.metadata && typeof linked.metadata === 'object' ? linked.metadata : {};
+        await prisma.activityEvent.update({
+          where: { id: linked.id },
+          data: {
+            summary: content.slice(0, 440),
+            metadata: {
+              ...prevMeta,
+              fullNote: content,
+              editedBy: req.user.name || req.user.email,
+              editedAt: new Date().toISOString(),
+            },
+          },
+        });
+      }
+    } catch {
+      // non-fatal sync
+    }
+
+    return ApiResponse.success(res, { note }, 'Note updated');
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/**
+ * DELETE /api/v1/survey-jobs/:id/notes/:noteId
+ * Delete an existing INTERNAL or ACCESS job note.
+ */
+export const deleteJobNote = async (req, res, next) => {
+  try {
+    const jobId = parseInt(req.params.id, 10);
+    const noteId = parseInt(req.params.noteId, 10);
+    if (Number.isNaN(jobId) || jobId <= 0 || Number.isNaN(noteId) || noteId <= 0) {
+      throw ApiError.badRequest('Invalid job ID or note ID');
+    }
+
+    const job = await prisma.job.findUnique({ where: { id: jobId } });
+    if (!job) throw ApiError.notFound(`Job #${jobId} not found`);
+
+    if (req.user.role === 'SURVEYOR' && job.surveyorId !== req.user.id) {
+      throw ApiError.forbidden('You can only delete notes on jobs assigned to you');
+    }
+
+    const existingNote = await prisma.jobNote.findFirst({ where: { id: noteId, jobId } });
+    if (!existingNote) throw ApiError.notFound(`Note #${noteId} not found for this job`);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.jobNote.delete({ where: { id: noteId } });
+      await tx.auditLog.create({
+        data: {
+          jobId,
+          userId: req.user.id,
+          action: 'JOB_NOTE_DELETED',
+          details: `${req.user.name || req.user.email} deleted ${existingNote.noteType} note #${noteId}`,
+        },
+      });
+    });
+
+    return ApiResponse.success(res, { noteId }, 'Note deleted');
   } catch (error) {
     return next(error);
   }
@@ -537,21 +766,26 @@ async function handlePaymentEmail(req, res, next, isReminder) {
 
     const ref = invoice.bacsReference || job.reference;
     const amountStr = Number(invoice.total).toFixed(2);
+    const subtotalStr = Number(invoice.subtotal || 0).toFixed(2);
+    const vatStr = Number(invoice.vatAmount || 0).toFixed(2);
     const subject = isReminder
-      ? `Payment Reminder: ${job.serviceType} (${job.reference})`
-      : `Payment Request: ${job.serviceType} (${job.reference})`;
+      ? `Invoice Payment Reminder: ${job.serviceType} (${job.reference})`
+      : `Invoice Attached — Please Make Payment: ${job.serviceType} (${job.reference})`;
 
     const html = `
-      ${buildEmailHeader(isReminder ? 'Payment Reminder' : 'Payment Request')}
+      ${buildEmailHeader(isReminder ? 'NJS PROPERTY GROUP — INVOICE REMINDER' : 'NJS PROPERTY GROUP — INVOICE & PAYMENT REQUEST')}
       <p>Dear ${job.clientName},</p>
       <p>${
         isReminder
-          ? 'This is a gentle reminder that payment is due for your survey instruction.'
-          : 'Please find your bank transfer details below to complete payment for your survey instruction.'
+          ? 'This is a gentle reminder that payment is due for the attached invoice regarding your survey instruction.'
+          : 'Here is your invoice for your survey instruction. Please arrange payment using the bank transfer details below (a PDF copy is attached).'
       }</p>
       <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:16px;margin:16px 0;">
         <p style="margin:4px 0;"><strong>Invoice Number:</strong> ${invoice.invoiceNumber}</p>
-        <p style="margin:4px 0;"><strong>Amount Due:</strong> £${amountStr}</p>
+        <p style="margin:4px 0;"><strong>Property:</strong> ${job.propertyAddress || 'Subject Property'}</p>
+        <p style="margin:4px 0;"><strong>Subtotal:</strong> £${subtotalStr}</p>
+        <p style="margin:4px 0;"><strong>VAT:</strong> £${vatStr}</p>
+        <p style="margin:4px 0;"><strong>Total Due:</strong> £${amountStr}</p>
         <p style="margin:4px 0;"><strong>Payment Reference:</strong> ${ref}</p>
         <p style="margin:4px 0;"><strong>Account Name:</strong> ${settings.bank_account_name || 'NJS Property Group Ltd'}</p>
         <p style="margin:4px 0;"><strong>Sort Code:</strong> ${settings.bank_sort_code || 'Pending confirmation'}</p>
@@ -561,12 +795,50 @@ async function handlePaymentEmail(req, res, next, isReminder) {
       ${buildEmailFooter()}
     `;
 
+    let invoiceAttachment = [];
+    try {
+      const pdfBuffer = await new Promise((resolve, reject) => {
+        const doc = new PDFDocument({ size: 'A4', margin: 50 });
+        const chunks = [];
+        doc.on('data', (c) => chunks.push(c));
+        doc.on('end', () => resolve(Buffer.concat(chunks)));
+        doc.on('error', reject);
+        doc.fontSize(18).fillColor('#0B1F4D').text('NJS PROPERTY GROUP LTD', 50, 50);
+        doc.fontSize(9).fillColor('#475569').text('Belmont House, Belmont Road, Uxbridge, UB8 1HE | 0333 305 2777 | info@njspropertygroup.com', 50, 74);
+        doc.fontSize(18).fillColor('#0B1F4D').text('INVOICE', 430, 50, { align: 'right' });
+        doc.moveDown(1.5);
+        doc.fontSize(10).fillColor('#0F172A').text(`Bill To: ${job.clientName || 'Client'}`, 50, 115);
+        doc.text(`Invoice No: ${invoice.invoiceNumber}`, 350, 115, { align: 'right' });
+        doc.text(`Date: ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`, 350, 130, { align: 'right' });
+        doc.text(`Property: ${job.propertyAddress || 'Subject Property'} ${job.postcode || ''}`, 50, 145);
+        doc.rect(50, 180, 495, 24).fill('#0B1F4D');
+        doc.fillColor('#FFFFFF').fontSize(10).text('DESCRIPTION', 60, 187).text('AMOUNT', 430, 187, { align: 'right', width: 105 });
+        doc.fillColor('#0F172A').fontSize(10).text(`${job.serviceType || 'RICS Survey'} — Site inspection and survey report`, 60, 218, { width: 350 });
+        doc.text(`£${subtotalStr}`, 430, 218, { align: 'right', width: 105 });
+        doc.text(`Subtotal: £${subtotalStr}`, 350, 270, { align: 'right' });
+        doc.text(`VAT: £${vatStr}`, 350, 286, { align: 'right' });
+        doc.fontSize(12).fillColor('#0B1F4D').text(`TOTAL DUE: £${amountStr}`, 350, 306, { align: 'right' });
+        doc.fontSize(9).fillColor('#334155').text(`PAYMENT BY BANK TRANSFER: ${settings.bank_account_name || 'NJS Property Group Ltd'} | Sort Code: ${settings.bank_sort_code || 'Pending'} | Account: ${settings.bank_account_number || 'Pending'} | Ref: ${ref}`, 50, 360, { width: 495 });
+        doc.end();
+      });
+      invoiceAttachment = [
+        {
+          filename: `NJS-Invoice-${(job.postcode || job.reference || invoice.invoiceNumber).replace(/\s+/g, '-')}.pdf`,
+          content: pdfBuffer,
+          contentType: 'application/pdf',
+        },
+      ];
+    } catch {
+      invoiceAttachment = [];
+    }
+
     const templateKey = isReminder ? 'PAYMENT_REMINDER' : 'PAYMENT_REQUEST';
     const sendRes = await sendViaProvider({
       from: process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>',
       to: job.clientEmail,
       subject,
       html,
+      attachments: invoiceAttachment.length > 0 ? invoiceAttachment : undefined,
       jobId,
       templateKey,
       recipientRole: 'CUSTOMER',

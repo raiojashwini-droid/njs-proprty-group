@@ -172,7 +172,7 @@ export const getDashboardSummary = async (req, res, next) => {
           id: 'reports-to-submit',
           label: 'Reports to submit',
           count: reportsToSubmit,
-          color: 'emerald',
+          color: 'rose',
           route: '/admin/jobs?filter=reports-to-submit',
         },
       ],

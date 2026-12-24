@@ -1,3 +1,5 @@
+import { formatLondonDate } from './londonTime.js';
+
 /**
  * Central DTO allow-list helpers for Customer and Surveyor responses.
  * Prevents accidental leakage of internal notes, key collection details,
@@ -27,9 +29,13 @@ export const CUSTOMER_JOB_SELECT = {
   inspectionDate: true,
   inspectionTime: true,
   estimatedTurnaroundDays: true,
+  reportDueDate: true,
   reportPdfUrl: true,
   reportGeneratedAt: true,
   qaApprovedAt: true,
+  cancelled: true,
+  cancellationReason: true,
+  cancelledAt: true,
   createdAt: true,
   updatedAt: true,
 };
@@ -48,16 +54,22 @@ export const SURVEYOR_JOB_SELECT = {
   inspectionTime: true,
   keyCollectionDetails: true,
   specialInstructions: true,
+  estateAgentCompanyName: true,
   estateAgentName: true,
   estateAgentPhone: true,
   estateAgentEmail: true,
   vendorName: true,
   vendorPhone: true,
   accessInstructions: true,
+  clientAccessNote: true,
   estimatedTurnaroundDays: true,
+  reportDueDate: true,
   reportPdfUrl: true,
   reportGeneratedAt: true,
   qaApprovedAt: true,
+  cancelled: true,
+  cancellationReason: true,
+  cancelledAt: true,
   createdAt: true,
   updatedAt: true,
 };
@@ -66,9 +78,9 @@ export const toCustomerSurveyorDTO = (surveyor) => {
   if (!surveyor) return null;
   const accreditation = surveyor.surveyorProfile?.accreditation || 'MRICS';
   return {
-    name: surveyor.name,
+    name: 'RICS Surveyor',
     accreditation,
-    verifiedCredential: `${accreditation} Chartered Surveyor`,
+    verifiedCredential: `${accreditation} Surveyor`,
   };
 };
 
@@ -129,7 +141,19 @@ export const toCustomerInvoiceDTO = (invoice) => {
     createdAt: invoice.createdAt,
     updatedAt: invoice.updatedAt,
   };
-  if (invoice.job) dto.job = toCustomerJobDTO(invoice.job);
+  if (invoice.job) {
+    dto.job = toCustomerJobDTO(invoice.job);
+    if (invoice.job.lead) {
+      dto.job.lead = {
+        clientType: invoice.job.lead.clientType,
+        clientCompanyName: invoice.job.lead.clientCompanyName,
+        clientCompanyAddress: invoice.job.lead.clientCompanyAddress,
+        clientHomeAddress: invoice.job.lead.clientHomeAddress,
+        clientHomePostcode: invoice.job.lead.clientHomePostcode,
+        postcode: invoice.job.lead.postcode,
+      };
+    }
+  }
   return dto;
 };
 
@@ -174,6 +198,9 @@ export const toCustomerJobDTO = (job) => {
     reportPdfUrl: isReportReleased ? job.reportPdfUrl : null,
     reportGeneratedAt: isReportReleased ? job.reportGeneratedAt : null,
     qaApprovedAt: job.qaApprovedAt || null,
+    cancelled: Boolean(job.cancelled),
+    cancelReason: job.cancellationReason || null,
+    cancelledAt: job.cancelledAt || null,
     createdAt: job.createdAt,
     updatedAt: job.updatedAt,
   };
@@ -201,6 +228,22 @@ export const toSurveyorJobDTO = (job) => {
     reference: job.reference,
     stage: job.stage,
     surveyorId: job.surveyorId ?? null,
+    surveyor: job.surveyor ? { id: job.surveyor.id ?? null, name: job.surveyor.name } : null,
+    quotedFee:
+      Array.isArray(job.quotes) && job.quotes[0]?.baseFee != null
+        ? Number(job.quotes[0].baseFee)
+        : job.quotedFee != null
+        ? Number(job.quotedFee)
+        : null,
+    jobNotes: Array.isArray(job.jobNotes)
+      ? job.jobNotes.map((n) => ({
+          id: n.id,
+          noteType: n.noteType,
+          content: n.content,
+          authorName: n.author?.name || null,
+          createdAt: n.createdAt,
+        }))
+      : [],
     serviceType: job.serviceType,
     propertyAddress: job.propertyAddress,
     postcode: job.postcode,
@@ -210,9 +253,14 @@ export const toSurveyorJobDTO = (job) => {
     inspectionTime: job.inspectionTime,
     keyCollectionDetails: job.keyCollectionDetails,
     specialInstructions: job.specialInstructions,
+    estateAgentCompanyName: job.estateAgentCompanyName ?? job.company?.name ?? null,
     estateAgentName: job.estateAgentName ?? null,
     estateAgentPhone: job.estateAgentPhone ?? null,
     estateAgentEmail: job.estateAgentEmail ?? null,
+    propertyLink:
+      job.propertyLink ||
+      (Array.isArray(job.terms) && job.terms[0]?.customerOrderFieldsJson?.propertyLink) ||
+      null,
     vendorName: job.vendorName ?? null,
     vendorPhone: job.vendorPhone ?? null,
     accessInstructions: job.accessInstructions ?? null,
@@ -223,6 +271,8 @@ export const toSurveyorJobDTO = (job) => {
     parkingDetails: job.parkingDetails ?? null,
     clientAccessNote: job.clientAccessNote ?? null,
     estimatedTurnaroundDays: job.estimatedTurnaroundDays,
+    reportDueDate: job.reportDueDate || null,
+    reportDueDateYmd: job.reportDueDate ? formatLondonDate(job.reportDueDate) : null,
     reportPdfUrl: job.reportPdfUrl,
     reportGeneratedAt: job.reportGeneratedAt,
     qaApprovedAt: job.qaApprovedAt,

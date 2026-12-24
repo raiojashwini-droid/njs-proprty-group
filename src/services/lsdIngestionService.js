@@ -3,7 +3,7 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { notifyAdmins } from './adminNotificationService.js';
 import { generateLeadReference } from '../utils/references.js';
-import { ensureCustomerUser } from './customerUserService.js';
+import { ensureCustomerUser, ensureContactRecord } from './customerUserService.js';
 import { mapLsdService } from '../config/lsdServiceMap.js';
 import { sendStage1WelcomeEmail } from './twoStageEmailService.js';
 import { normalizeUkPhoneForStorage } from '../utils/phoneNormalizer.js';
@@ -290,15 +290,22 @@ export const ingestNormalizedLsdLead = async (rawPayload, { ingestionChannel = '
     phone: normalized.clientPhone || '',
   }).catch((e) => console.error('[ensureCustomerUser LSD error]:', e.message));
 
+  await ensureContactRecord({
+    email: normalized.clientEmail,
+    name: normalized.clientName,
+    phone: normalized.clientPhone,
+  }).catch((e) => console.error('[ensureContactRecord LSD error]:', e.message));
+
   // 3b. Send Stage 1 Welcome Email + sample report PDF (unless LSD_TEST_MODE=true)
   let emailSent = false;
   const isTestEnv = String(process.env.LSD_TEST_MODE || '').toLowerCase() === 'true';
   if (!isTestEnv && normalized.clientEmail && EMAIL_RX.test(normalized.clientEmail)) {
     const welcomeRes = await sendStage1WelcomeEmail({ lead }).catch((err) => ({
+      sent: false,
       skipped: true,
       error: err.message,
     }));
-    emailSent = Boolean(welcomeRes && !welcomeRes.skipped && !welcomeRes.error);
+    emailSent = Boolean(welcomeRes?.sent === true);
   }
 
   // 4. Attach notes if provided
@@ -331,7 +338,7 @@ export const ingestNormalizedLsdLead = async (rawPayload, { ingestionChannel = '
     source: `Local Surveyors Direct (${ingestionChannel})`,
     jobReference: reference,
     summary: `New Local Surveyors Direct (${ingestionChannel}) enquiry for ${normalized.propertyAddress} (${normalized.postcode}) — ${normalized.serviceType}.`,
-    link: `/admin/leads?highlight=${encodeURIComponent(reference)}`,
+    link: `/admin/client-file?${new URLSearchParams({ ...(normalized.clientEmail ? { email: normalized.clientEmail } : {}), ...(lead?.id ? { leadId: String(lead.id) } : {}), tab: 'overview' }).toString()}`,
   }).catch((err) => ({ notified: false, emailSent: false, error: err.message }));
 
   return {
@@ -573,9 +580,15 @@ export const ingestLsdWebhookV02 = async (rawPayload = {}) => {
         source: 'Local Surveyors Direct (Webhook)',
         jobReference: reference,
         summary: `New Local Surveyors Direct enquiry (${postcode}) — ${mappedService.serviceType}${needsReview ? ' [Needs Review]' : ''}.`,
-        link: `/admin/leads?highlight=${encodeURIComponent(reference)}`,
+        link: `/admin/client-file?${new URLSearchParams({ ...(validEmail && lead?.clientEmail ? { email: lead.clientEmail } : {}), ...(lead?.id ? { leadId: String(lead.id) } : {}), tab: 'overview' }).toString()}`,
       }).catch(() => ({ notified: false }));
       adminNotified = Boolean(notifRes?.notified);
+
+      await ensureContactRecord({
+        email: validEmail,
+        name: clientName,
+        phone: validPhone || '',
+      }).catch((e) => console.error('[ensureContactRecord LSD v0.2 error]:', e.message));
 
       if (validEmail) {
         await ensureCustomerUser({
@@ -585,10 +598,11 @@ export const ingestLsdWebhookV02 = async (rawPayload = {}) => {
         }).catch((e) => console.error('[ensureCustomerUser LSD v0.2 error]:', e.message));
 
         const welcomeRes = await sendStage1WelcomeEmail({ lead }).catch((err) => ({
+          sent: false,
           skipped: true,
           error: err.message,
         }));
-        emailSent = Boolean(welcomeRes && !welcomeRes.skipped && !welcomeRes.error);
+        emailSent = Boolean(welcomeRes?.sent === true);
       }
     }
   }

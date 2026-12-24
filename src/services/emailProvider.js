@@ -149,6 +149,31 @@ async function getGmailAccessToken() {
   return cachedGmailToken;
 }
 
+const STAGE_1_WELCOME_TEMPLATE_KEYS = new Set([
+  'STAGE_1_WELCOME',
+  'STAGE_1_WELCOME_VALUATION',
+  'STAGE_1_WELCOME_DAMP',
+  'STAGE_1_WELCOME_SNAGGING',
+  'STAGE_1_WELCOME_EXPERT_WITNESS',
+  'STAGE_1_WELCOME_DEFECT',
+  'STAGE_1_WELCOME_LEVEL_2',
+  'STAGE_1_WELCOME_LEVEL_2_VALUATION',
+  'STAGE_1_WELCOME_LEVEL_3',
+  'STAGE_1_WELCOME_LEVEL_3_VALUATION',
+]);
+
+export const isStage1WelcomeTemplateKey = (templateKey = '') => {
+  const normalized = String(templateKey || '').trim().toUpperCase();
+  return STAGE_1_WELCOME_TEMPLATE_KEYS.has(normalized);
+};
+
+function ensureFullHtmlDocument(rawHtml) {
+  const s = String(rawHtml || '').trim();
+  if (!s) return s;
+  if (/<html[\s>]/i.test(s)) return s;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8" /></head><body style="margin:0;padding:0;background:#f8fafc;">${s}</body></html>`;
+}
+
 export const sendViaProvider = async ({
   from,
   to,
@@ -161,11 +186,14 @@ export const sendViaProvider = async ({
   templateKey = null,
   recipientRole = null,
   dedupeKey = null,
+  skipLog = false,
 }) => {
   const provider = getActiveEmailProvider();
   const recipients = Array.isArray(to) ? to : [to];
+  html = ensureFullHtmlDocument(html);
 
   const writeLog = async (result) => {
+    if (skipLog) return null;
     const resolvedTemplateKey = templateKey || 'GENERAL';
     const key =
       dedupeKey ||
@@ -191,7 +219,7 @@ export const sendViaProvider = async ({
         await logActivity({
           jobId,
           leadId,
-          type: resolvedTemplateKey === 'STAGE_1_WELCOME' ? 'WELCOME_EMAIL_SENT' : 'EMAIL_SENT',
+          type: isStage1WelcomeTemplateKey(resolvedTemplateKey) ? 'WELCOME_EMAIL_SENT' : 'EMAIL_SENT',
           actorType: 'SYSTEM',
           summary: `Email (${resolvedTemplateKey}): ${subject}`,
           dedupeKey: `email-${createdLog.id}`,
@@ -213,13 +241,14 @@ export const sendViaProvider = async ({
     }
   };
 
-  const sendViaResend = async (fallbackReason = null) => {
+  const sendViaResend = async (fallbackReason = null, originProvider = 'smtp') => {
     const key = (process.env.RESEND_API_KEY || '').trim();
     if (!key || !key.startsWith('re_') || key.length < 12) {
+      const originLabel = originProvider === 'gmail_api' ? 'Gmail API' : 'SMTP';
       const errMsg = fallbackReason
-        ? `SMTP failed (${fallbackReason}); RESEND_API_KEY missing or invalid`
+        ? `${originLabel} failed (${fallbackReason}); RESEND_API_KEY missing or invalid`
         : 'RESEND_API_KEY missing or invalid';
-      const resObj = { success: false, provider: fallbackReason ? 'smtp' : 'not_configured', error: errMsg, messageId: null };
+      const resObj = { success: false, provider: fallbackReason ? originProvider : 'not_configured', error: errMsg, messageId: null };
       const emailLogId = await writeLog(resObj);
       return { ...resObj, emailLogId };
     }
@@ -301,8 +330,8 @@ export const sendViaProvider = async ({
       console.error('[emailProvider Gmail API error]:', safeErr);
       const resendKey = (process.env.RESEND_API_KEY || '').trim();
       const hasValidResendKey = Boolean(resendKey && resendKey.startsWith('re_') && resendKey.length >= 12);
-      if (hasValidResendKey) {
-        return await sendViaResend(safeErr);
+      if (process.env.ALLOW_RESEND_FALLBACK === 'true' && hasValidResendKey) {
+        return await sendViaResend(safeErr, 'gmail_api');
       }
       const resObj = { success: false, provider: 'gmail_api', error: safeErr, messageId: null };
       const emailLogId = await writeLog(resObj);

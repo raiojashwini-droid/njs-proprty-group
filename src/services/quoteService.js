@@ -3,7 +3,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { logActivity } from './activityService.js';
 import { sendPortalActivationEmail } from './emailService.js';
-import { sendStage2QuoteIssuedEmail } from './twoStageEmailService.js';
+import { sendStage1WelcomeEmail, sendStage2QuoteIssuedEmail } from './twoStageEmailService.js';
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
 import { generateQuoteReference, generateLeadReference } from '../utils/references.js';
 import { formatClientPartyLabel } from '../utils/clientParty.js';
@@ -40,11 +40,17 @@ export const issueQuote = async ({
   let job = null;
 
   if (rawLeadId) {
-    const strippedLeadNum = rawLeadId.replace(/^LEAD-/i, '');
+    const strippedLeadNum = rawLeadId.replace(/^(?:LEAD-|lead_)/i, '');
     const numLeadId = /^\d+$/.test(strippedLeadNum) ? parseInt(strippedLeadNum, 10) : null;
     lead = numLeadId
-      ? await prisma.lead.findUnique({ where: { id: numLeadId } })
-      : await prisma.lead.findUnique({ where: { reference: rawLeadId } });
+      ? await prisma.lead.findUnique({
+          where: { id: numLeadId },
+          include: { jobs: { select: { id: true, stage: true, cancelled: true }, orderBy: { createdAt: 'desc' }, take: 1 } },
+        })
+      : await prisma.lead.findUnique({
+          where: { reference: rawLeadId },
+          include: { jobs: { select: { id: true, stage: true, cancelled: true }, orderBy: { createdAt: 'desc' }, take: 1 } },
+        });
     if (!lead && !rawJobId) {
       job = await prisma.job.findUnique({ where: { reference: rawLeadId } });
     }
@@ -57,31 +63,49 @@ export const issueQuote = async ({
       : await prisma.job.findUnique({ where: { reference: rawJobId } });
   }
 
-  if (!lead && !job && cleanFallbackEmail && cleanFallbackEmail.includes('@')) {
+  // Never attach a brand-new quote onto an already COMPLETE or cancelled job/lead — start a separate Lead instead
+  const linkedLeadJob = lead?.jobs?.[0] || null;
+  const isCompletedOrCancelledTarget =
+    (job && (job.stage === 'COMPLETE' || job.cancelled)) ||
+    (linkedLeadJob && (linkedLeadJob.stage === 'COMPLETE' || linkedLeadJob.cancelled));
+
+  let resolvedFallbackEmail = cleanFallbackEmail;
+  let resolvedFallbackName = fallbackName;
+  let resolvedFallbackPhone = fallbackPhone;
+  let resolvedFallbackAddress = fallbackAddress;
+
+  if (isCompletedOrCancelledTarget) {
+    resolvedFallbackEmail = (cleanFallbackEmail || lead?.clientEmail || job?.clientEmail || '').toLowerCase().trim();
+    resolvedFallbackName = fallbackName || lead?.clientName || job?.clientName || '';
+    resolvedFallbackPhone = fallbackPhone || lead?.clientPhone || job?.clientPhone || '';
+    resolvedFallbackAddress = fallbackAddress || lead?.propertyAddress || job?.propertyAddress || '';
+    lead = null;
+    job = null;
+  }
+
+  if (!lead && !job && resolvedFallbackEmail && resolvedFallbackEmail.includes('@')) {
     lead = await prisma.lead.findFirst({
-      where: { clientEmail: cleanFallbackEmail },
+      where: {
+        clientEmail: resolvedFallbackEmail,
+        status: { notIn: ['CONVERTED', 'LOST'] },
+        jobs: { none: {} },
+      },
       orderBy: { createdAt: 'desc' },
     });
     if (!lead) {
-      job = await prisma.job.findFirst({
-        where: { clientEmail: cleanFallbackEmail },
-        orderBy: { createdAt: 'desc' },
-      });
-    }
-    if (!lead && !job) {
       const contact = await prisma.contact.findFirst({
-        where: { email: cleanFallbackEmail },
+        where: { email: resolvedFallbackEmail },
         orderBy: { updatedAt: 'desc' },
       });
-      const resolvedName = (fallbackName || contact?.name || cleanFallbackEmail.split('@')[0] || 'Valued Client').trim();
-      const resolvedPhone = (fallbackPhone || contact?.phone || '').trim() || null;
-      const resolvedAddress = (fallbackAddress || 'Subject Property').trim();
+      const resolvedName = (resolvedFallbackName || contact?.name || resolvedFallbackEmail.split('@')[0] || 'Valued Client').trim();
+      const resolvedPhone = (resolvedFallbackPhone || contact?.phone || '').trim() || null;
+      const resolvedAddress = (resolvedFallbackAddress || 'Subject Property').trim();
       const leadRef = await generateLeadReference('NJS');
       lead = await prisma.lead.create({
         data: {
           reference: leadRef,
           clientName: resolvedName,
-          clientEmail: cleanFallbackEmail,
+          clientEmail: resolvedFallbackEmail,
           clientPhone: resolvedPhone,
           propertyAddress: resolvedAddress,
           postcode: 'N/A',
@@ -241,27 +265,35 @@ export const issueQuote = async ({
       },
     });
 
-    // Update lead status and estimated value
+    // Update lead status, estimated value, and selected serviceType
     if (parsedLeadId) {
       await tx.lead.update({
         where: { id: parsedLeadId },
         data: {
           status: 'QUOTE_SENT',
           estimatedValue: totalAmount,
+          ...(targetSurveyType ? { serviceType: targetSurveyType } : {}),
         },
       });
     }
 
-    // Ensure Job stage reflects quotation if currently pre-quote
-    if (parsedJobId && job && (!job.stage || job.stage === 'QUOTE')) {
-      await tx.job.update({
-        where: { id: parsedJobId },
-        data: { stage: 'QUOTE' },
-      });
+    // Ensure Job stage & serviceType reflect quotation if currently active
+    if (parsedJobId && job) {
+      const jobData = {};
+      if (!job.stage || job.stage === 'QUOTE') jobData.stage = 'QUOTE';
+      if (targetSurveyType && job.stage !== 'COMPLETE' && !job.cancelled) {
+        jobData.serviceType = targetSurveyType;
+      }
+      if (Object.keys(jobData).length > 0) {
+        await tx.job.update({
+          where: { id: parsedJobId },
+          data: jobData,
+        });
+      }
     }
 
     return createdQuote;
-  });
+  }, { maxWait: 10000, timeout: 15000 });
 
   // 5. Ensure Customer User exists in users table (Status: PENDING if new)
   let customerUser = null;
@@ -280,10 +312,28 @@ export const issueQuote = async ({
         clientName,
         activationToken,
         propertyAddress,
+        postcode: lead?.postcode || job?.postcode || '',
       });
     }
   } catch (userErr) {
     console.error('[issueQuote customer provisioning error]:', userErr.message);
+  }
+
+  // 5b. Stage 1 Welcome Email (deduplicated per lead — sends automatically for manual "+ Add Quote" leads)
+  if (parsedLeadId) {
+    try {
+      const leadForWelcome = lead || (await prisma.lead.findUnique({ where: { id: parsedLeadId } }));
+      if (leadForWelcome && leadForWelcome.clientEmail) {
+        await sendStage1WelcomeEmail({
+          lead: {
+            ...leadForWelcome,
+            serviceType: targetSurveyType || leadForWelcome.serviceType,
+          },
+        });
+      }
+    } catch (welcomeErr) {
+      console.error('[issueQuote sendStage1WelcomeEmail error]:', welcomeErr.message);
+    }
   }
 
   // 6. P39 Stage 2: Dispatch Quote Issued Email to Customer ONLY (stored total, secure link)
@@ -313,8 +363,10 @@ export const issueQuote = async ({
       to: clientEmail,
       clientName: partyDisplayName,
       propertyAddress,
+      postcode: lead?.postcode || job?.postcode || '',
       serviceType: targetSurveyType,
       quoteLink: targetQuoteLink,
+      discount: parsedDiscount,
       isLsdSource: lead?.source === 'Local Surveyors Direct',
       lsdEstimate: lsdSourceData?.lsdEstimate || lsdSourceData?.lsdEstimate2 || null,
     });

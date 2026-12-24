@@ -27,28 +27,32 @@ export const getCustomerReports = async (req, res, next) => {
 
     const rawReports = await prisma.job.findMany({
       where: {
-        ...ownerFilter,
-        stage: 'COMPLETE',
-        qaApprovedAt: { not: null },
-        OR: [
+        AND: [
+          ownerFilter,
           {
-            reportVersions: {
-              some: {
-                status: 'RELEASED',
-                document: {
-                  visibleToCustomer: true,
-                  type: 'REPORT_FINAL',
+            stage: 'COMPLETE',
+            qaApprovedAt: { not: null },
+            OR: [
+              {
+                reportVersions: {
+                  some: {
+                    status: 'RELEASED',
+                    document: {
+                      visibleToCustomer: true,
+                      type: 'REPORT_FINAL',
+                    },
+                  },
                 },
               },
-            },
-          },
-          {
-            documents: {
-              some: {
-                visibleToCustomer: true,
-                type: 'REPORT_FINAL',
+              {
+                documents: {
+                  some: {
+                    visibleToCustomer: true,
+                    type: 'REPORT_FINAL',
+                  },
+                },
               },
-            },
+            ],
           },
         ],
       },
