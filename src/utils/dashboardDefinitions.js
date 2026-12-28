@@ -28,6 +28,7 @@ export const DASHBOARD_COUNTER_WHERE = {
       isHistorical: false,
       cancelled: false,
       stage: { in: ['PAID', 'TERMS_SIGNED'] },
+      inspectionDate: null,
       appointments: { none: { status: { in: ['TO_CONFIRM', 'CONFIRMED', 'SCHEDULED'] } } },
     },
   },

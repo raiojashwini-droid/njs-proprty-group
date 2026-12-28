@@ -63,9 +63,11 @@ export const lookupPostcode = async (rawPostcode) => {
         latitude: r.latitude,
         longitude: r.longitude,
         outwardCode: r.outcode,
+        addresses: [],
+        requiresAddressApiKey: !isIdealConfigured,
         message: isIdealConfigured
-          ? 'Looked up via postcodes.io fallback'
-          : 'Free postcodes.io active. Add IDEAL_POSTCODES_API_KEY for individual street address dropdowns.',
+          ? 'Postcode verified; street address lookup unavailable — please enter street address manually.'
+          : 'Postcode verified. Add IDEAL_POSTCODES_API_KEY for full street address dropdowns.',
       };
     }
   } catch (err) {

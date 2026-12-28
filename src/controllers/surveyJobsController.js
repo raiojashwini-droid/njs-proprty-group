@@ -718,11 +718,21 @@ export const assignSurveyor = async (req, res, next) => {
     });
     clearHistoryCache();
 
-    // Dispatch Inspection Booked Email to Customer & CC Admin
+    // Dispatch Inspection Booked Email to Customer & CC Admin only if schedule/surveyor changed
+    const prevDateKey = currentJob.inspectionDate ? formatLondonDate(currentJob.inspectionDate) : '';
+    const nextDateKey = job.inspectionDate ? formatLondonDate(job.inspectionDate) : '';
+    const prevTimeKey = String(currentJob.inspectionTime || '').trim();
+    const nextTimeKey = String(job.inspectionTime || '').trim();
+    const scheduleChanged =
+      !prevDateKey ||
+      prevDateKey !== nextDateKey ||
+      prevTimeKey !== nextTimeKey ||
+      Number(currentJob.surveyorId || 0) !== Number(job.surveyorId || 0);
+
     let assignEmailSent = false;
     let assignEmailError = null;
     try {
-      if (job.clientEmail && job.clientEmail.includes('@') && inspectionDate) {
+      if (scheduleChanged && job.clientEmail && job.clientEmail.includes('@') && inspectionDate) {
         const emailRes = await sendInspectionBookedEmail({
           to: job.clientEmail,
           clientName: job.clientName || 'Valued Client',
@@ -930,11 +940,21 @@ export const rescheduleSurveyJob = async (req, res, next) => {
       }
     }
 
-    // Dispatch Rescheduled/Updated Inspection Booked Email to Customer & CC Admin
+    // Dispatch Rescheduled/Updated Inspection Booked Email to Customer & CC Admin only if schedule/surveyor changed
+    const prevReschedDate = job.inspectionDate ? formatLondonDate(job.inspectionDate) : '';
+    const nextReschedDate = updated.inspectionDate ? formatLondonDate(updated.inspectionDate) : '';
+    const prevReschedTime = String(job.inspectionTime || '').trim();
+    const nextReschedTime = String(updated.inspectionTime || '').trim();
+    const rescheduleChanged =
+      !prevReschedDate ||
+      prevReschedDate !== nextReschedDate ||
+      prevReschedTime !== nextReschedTime ||
+      Number(job.surveyorId || 0) !== Number(updated.surveyorId || 0);
+
     let rescheduleEmailSent = false;
     let rescheduleEmailError = null;
     try {
-      if (updated.clientEmail && updated.clientEmail.includes('@') && updated.inspectionDate) {
+      if (rescheduleChanged && updated.clientEmail && updated.clientEmail.includes('@') && updated.inspectionDate) {
         const dateKey = formatLondonDate(updated.inspectionDate);
         const slotKey = String(updated.inspectionTime || 'default').replace(/\s+/g, '_').slice(0, 40);
         const dedupeKey = `APPT_RESCHEDULE_${updated.id}_${dateKey}_${slotKey}`;

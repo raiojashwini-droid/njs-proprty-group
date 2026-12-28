@@ -7,6 +7,7 @@ import {
   deleteUser,
   getRolePermissions,
   updateRolePermissions,
+  forceLogoutUser,
 } from '../controllers/usersAndRolesController.js';
 import { exportCustomerData, anonymiseCustomerData } from '../controllers/gdprController.js';
 import {
@@ -46,6 +47,7 @@ router.get('/metrics', getUsersMetrics);
 router.post('/', authorizeOwner, createUser);
 router.patch('/:id', authorizeOwner, updateUser);
 router.delete('/:id', authorizeOwner, deleteUser);
+router.post('/:id/force-logout', authorizeOwner, forceLogoutUser);
 router.get('/:id/gdpr-export', authorizeOwner, exportCustomerData);
 router.post('/:id/gdpr-anonymise', authorizeOwner, anonymiseCustomerData);
 

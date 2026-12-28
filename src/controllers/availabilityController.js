@@ -459,42 +459,49 @@ export const rescheduleAppointment = async (req, res, next) => {
 
     clearHistoryCache();
 
-    // Send reschedule confirmation email & in-app notification (non-blocking)
-    try {
-      const [jobInfo, srvInfo] = await Promise.all([
-        prisma.job.findUnique({ where: { id: existing.jobId } }),
-        prisma.user.findUnique({ where: { id: targetSurveyorId }, select: { id: true, name: true } }),
-      ]);
-      const timeRange = `${formatLondonTime(startDt)} - ${formatLondonTime(endDt)}`;
-      if (jobInfo?.clientEmail && jobInfo.clientEmail.includes('@')) {
-        await sendInspectionBookedEmail({
-          to: jobInfo.clientEmail,
-          clientName: jobInfo.clientName || 'Valued Client',
-          jobRef: jobInfo.reference,
-          jobId: jobInfo.id,
-          propertyAddress: jobInfo.propertyAddress || 'Subject Property',
-          surveyType: jobInfo.serviceType || 'RICS Property Survey',
-          inspectionDate: formatLondonDate(startDt),
-          inspectionTime: timeRange,
-          surveyorName: srvInfo?.name || 'RICS Surveyor',
-        }).catch(() => {});
+    // Send reschedule confirmation email & in-app notification only if slot or surveyor changed (non-blocking)
+    const apptChanged =
+      new Date(existing.start).getTime() !== startDt.getTime() ||
+      new Date(existing.end).getTime() !== endDt.getTime() ||
+      Number(existing.surveyorId || 0) !== Number(targetSurveyorId || 0);
+
+    if (apptChanged) {
+      try {
+        const [jobInfo, srvInfo] = await Promise.all([
+          prisma.job.findUnique({ where: { id: existing.jobId } }),
+          prisma.user.findUnique({ where: { id: targetSurveyorId }, select: { id: true, name: true } }),
+        ]);
+        const timeRange = `${formatLondonTime(startDt)} - ${formatLondonTime(endDt)}`;
+        if (jobInfo?.clientEmail && jobInfo.clientEmail.includes('@')) {
+          await sendInspectionBookedEmail({
+            to: jobInfo.clientEmail,
+            clientName: jobInfo.clientName || 'Valued Client',
+            jobRef: jobInfo.reference,
+            jobId: jobInfo.id,
+            propertyAddress: jobInfo.propertyAddress || 'Subject Property',
+            surveyType: jobInfo.serviceType || 'RICS Property Survey',
+            inspectionDate: formatLondonDate(startDt),
+            inspectionTime: timeRange,
+            surveyorName: srvInfo?.name || 'RICS Surveyor',
+          }).catch(() => {});
+        }
+        if (jobInfo?.clientId) {
+          await prisma.notification
+            .create({
+              data: {
+                userId: jobInfo.clientId,
+                role: 'CUSTOMER',
+                title: 'Inspection Appointment Rescheduled',
+                desc: `Your inspection for ${jobInfo.propertyAddress} is now scheduled for ${formatLondonDate(startDt)} (${timeRange}).`,
+                type: 'INSPECTION',
+                link: '/customer/appointment-details',
+              },
+            })
+            .catch(() => {});
+        }
+      } catch {
+        // non-blocking
       }
-      if (jobInfo?.clientId) {
-        await prisma.notification
-          .create({
-            data: {
-              userId: jobInfo.clientId,
-              role: 'CUSTOMER',
-              title: 'Inspection Appointment Rescheduled',
-              desc: `Your inspection for ${jobInfo.propertyAddress} is now scheduled for ${formatLondonDate(startDt)} (${timeRange}).`,
-              type: 'INSPECTION',
-              link: '/customer/appointment-details',
-            },
-          })
-          .catch(() => {});
-      }
-    } catch {
-      // non-blocking
     }
 
     return ApiResponse.success(res, { appointment: updated }, 'Appointment rescheduled');

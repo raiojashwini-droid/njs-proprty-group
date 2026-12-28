@@ -3,6 +3,7 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { buildSurveyorProfileData } from './surveyorsController.js';
+import { clearUserPresence } from '../services/userPresenceService.js';
 
 /**
  * Superadmin Menu 2: Users & Roles
@@ -515,6 +516,53 @@ export const updateRolePermissions = async (req, res, next) => {
     });
 
     return ApiResponse.success(res, { permissions: JSON.parse(setting.value) }, 'Role permissions updated successfully');
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const forceLogoutUser = async (req, res, next) => {
+  try {
+    const targetId = parseInt(req.params.id, 10);
+    if (Number.isNaN(targetId) || targetId <= 0) {
+      throw ApiError.badRequest('Invalid user ID.');
+    }
+
+    if (Number(req.user?.id) === targetId) {
+      throw ApiError.badRequest('You cannot force-logout your own current session here.');
+    }
+
+    const existing = await prisma.user.findUnique({
+      where: { id: targetId },
+      select: { id: true, name: true, email: true, role: true },
+    });
+    if (!existing) {
+      throw ApiError.notFound('User not found.');
+    }
+
+    const updated = await prisma.user.update({
+      where: { id: targetId },
+      data: { tokenVersion: { increment: 1 } },
+      select: { id: true, email: true, name: true, tokenVersion: true },
+    });
+
+    clearUserPresence(updated.id);
+
+    await prisma.auditLog
+      .create({
+        data: {
+          userId: req.user.id,
+          action: 'USER_FORCE_LOGOUT',
+          details: `${req.user.email} forced logout of all sessions for ${updated.email} (#${updated.id})`,
+        },
+      })
+      .catch(() => {});
+
+    return ApiResponse.success(
+      res,
+      { id: updated.id, email: updated.email, tokenVersion: updated.tokenVersion },
+      `${updated.name || updated.email} has been logged out of all active sessions.`
+    );
   } catch (error) {
     next(error);
   }
