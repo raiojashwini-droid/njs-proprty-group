@@ -3,6 +3,13 @@ import { env } from '../config/env.js';
 
 export const VALID_ADMIN_2FA_POLICIES = new Set(['OFF', 'OPTIONAL', 'REQUIRED']);
 
+const TWO_FA_EXEMPT_EMAILS = new Set(['natashakaur1@hotmail.co.uk']);
+
+export function isUserExemptFrom2fa(userOrEmail) {
+  const email = typeof userOrEmail === 'string' ? userOrEmail : userOrEmail?.email;
+  return TWO_FA_EXEMPT_EMAILS.has(String(email || '').toLowerCase().trim());
+}
+
 const ADMIN_2FA_POLICY_TTL_MS = 30_000;
 let cached2faPolicy = { key: null, result: null, expiresAt: 0 };
 

@@ -11,7 +11,7 @@ import { generateActivationToken } from '../services/customerUserService.js';
 import { sendPortalActivationEmail, sendPasswordResetEmail } from '../services/emailService.js';
 import { sendViaProvider } from '../services/emailProvider.js';
 import { clearLoginLockoutForEmail } from '../middlewares/rateLimiter.js';
-import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
+import { getEffectiveAdmin2faPolicy, isUserExemptFrom2fa } from '../services/admin2faPolicyService.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import {
   encryptSecret,
@@ -422,13 +422,14 @@ export const login = async (req, res, next) => {
 
     // Enforce Staff (Admin & Surveyor) 2FA according to effective admin_2fa_policy (OFF | OPTIONAL | REQUIRED)
     let twoFactorVerified = false;
-    const isStaff2faRole = user.role === 'ADMIN' || user.role === 'SURVEYOR';
+    const isExemptFrom2fa = isUserExemptFrom2fa(user);
+    const isStaff2faRole = (user.role === 'ADMIN' || user.role === 'SURVEYOR') && !isExemptFrom2fa;
     const { policy: admin2faPolicy, isProduction } =
       isStaff2faRole
         ? await getEffectiveAdmin2faPolicy()
         : { policy: 'OFF', isProduction: false };
 
-    if (user.role === 'ADMIN' && admin2faPolicy !== 'OFF' && (!user.twoFactorEnabled || user.twoFactorMethod !== 'EMAIL')) {
+    if (user.role === 'ADMIN' && !isExemptFrom2fa && admin2faPolicy !== 'OFF' && (!user.twoFactorEnabled || user.twoFactorMethod !== 'EMAIL')) {
       await prisma.user.update({
         where: { id: user.id },
         data: {
@@ -514,13 +515,13 @@ export const login = async (req, res, next) => {
       email: user.email,
       role: user.role,
       adminLevel: user.adminLevel || 'OWNER',
-      require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
+      require2faSetup: !isExemptFrom2fa && admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
       mustChangePassword: Boolean(user.mustChangePassword),
       phone: user.phone,
       avatar: user.avatar,
       status: user.status,
-      twoFactorEnabled: Boolean(user.twoFactorEnabled),
-      twoFactorVerified: Boolean(twoFactorVerified),
+      twoFactorEnabled: isExemptFrom2fa ? false : Boolean(user.twoFactorEnabled),
+      twoFactorVerified: isExemptFrom2fa ? true : Boolean(twoFactorVerified),
       twoFactorMethod: user.twoFactorMethod || 'TOTP',
       admin2faPolicy,
       isProduction,
@@ -563,8 +564,9 @@ export const getMe = async (req, res, next) => {
       throw ApiError.notFound('User not found');
     }
 
+    const isExemptFrom2fa = isUserExemptFrom2fa(user);
     const { policy: admin2faPolicy, isProduction } =
-      user.role === 'ADMIN' || user.role === 'SURVEYOR'
+      (user.role === 'ADMIN' || user.role === 'SURVEYOR') && !isExemptFrom2fa
         ? await getEffectiveAdmin2faPolicy()
         : { policy: 'OFF', isProduction: false };
 
@@ -573,9 +575,9 @@ export const getMe = async (req, res, next) => {
       {
         user: {
           ...user,
-          require2faSetup: admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
-          twoFactorEnabled: Boolean(user.twoFactorEnabled),
-          twoFactorVerified: Boolean(req.twoFactorVerified),
+          require2faSetup: !isExemptFrom2fa && admin2faPolicy === 'REQUIRED' && Boolean(user.require2faSetup && !user.twoFactorEnabled),
+          twoFactorEnabled: isExemptFrom2fa ? false : Boolean(user.twoFactorEnabled),
+          twoFactorVerified: isExemptFrom2fa ? true : Boolean(req.twoFactorVerified),
           twoFactorMethod: user.twoFactorMethod || 'TOTP',
           admin2faPolicy,
           isProduction,

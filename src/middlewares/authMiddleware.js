@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { touchUserPresence } from '../services/userPresenceService.js';
-import { getEffectiveAdmin2faPolicy } from '../services/admin2faPolicyService.js';
+import { getEffectiveAdmin2faPolicy, isUserExemptFrom2fa } from '../services/admin2faPolicyService.js';
 
 export const verifyJWT = async (req, res, next) => {
   try {
@@ -74,7 +74,8 @@ export const verifyJWT = async (req, res, next) => {
       (req.method === 'POST' && cleanPath.endsWith('/auth/logout')) ||
       cleanPath.includes('/auth/2fa/');
 
-    const isStaff2faRole = user.role === 'ADMIN' || user.role === 'SURVEYOR';
+    const isExemptFrom2fa = isUserExemptFrom2fa(user);
+    const isStaff2faRole = (user.role === 'ADMIN' || user.role === 'SURVEYOR') && !isExemptFrom2fa;
     const { policy: admin2faPolicy, isProduction } =
       isStaff2faRole
         ? await getEffectiveAdmin2faPolicy()
