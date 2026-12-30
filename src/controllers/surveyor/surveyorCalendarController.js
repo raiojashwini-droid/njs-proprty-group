@@ -180,6 +180,7 @@ export const getSurveyorCalendar = async (req, res, next) => {
         postcode: true,
         inspectionDate: true,
         inspectionTime: true,
+        reportDueDate: true,
         stage: true,
         keyCollectionDetails: true,
         specialInstructions: true,
@@ -206,6 +207,7 @@ export const getSurveyorCalendar = async (req, res, next) => {
       }
       return {
         ...ev,
+        reportDueDateYmd: ev.reportDueDate ? formatLondonDate(ev.reportDueDate) : null,
         londonDate,
         isToday: londonDate === todayStr,
         classification,

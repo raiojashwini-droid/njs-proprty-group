@@ -4,6 +4,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
 import { sendReportReadyEmail } from '../../services/emailService.js';
+import { formatLondonDate } from '../../utils/londonTime.js';
 import {
   buildDocumentDownloadUrl,
   toRelativeStoragePath,
@@ -30,6 +31,7 @@ export const getPendingReportJobs = async (req, res, next) => {
         propertyAddress: true,
         postcode: true,
         inspectionDate: true,
+        reportDueDate: true,
         reportPdfUrl: true,
         reportGeneratedAt: true,
         qaApprovedAt: true,
@@ -49,7 +51,12 @@ export const getPendingReportJobs = async (req, res, next) => {
       orderBy: { inspectionDate: 'asc' },
     });
 
-    return ApiResponse.success(res, { jobs, total: jobs.length });
+    const formattedJobs = jobs.map((j) => ({
+      ...j,
+      reportDueDateYmd: j.reportDueDate ? formatLondonDate(j.reportDueDate) : null,
+    }));
+
+    return ApiResponse.success(res, { jobs: formattedJobs, total: formattedJobs.length });
   } catch (error) {
     next(error);
   }

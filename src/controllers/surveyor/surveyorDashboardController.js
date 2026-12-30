@@ -1,5 +1,6 @@
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
+import { formatLondonDate } from '../../utils/londonTime.js';
 
 /**
  * Surveyor Menu 1: Dashboard (/surveyor/dashboard)
@@ -58,6 +59,7 @@ export const getSurveyorDashboard = async (req, res, next) => {
         postcode: true,
         inspectionDate: true,
         inspectionTime: true,
+        reportDueDate: true,
         keyCollectionDetails: true,
         specialInstructions: true,
         company: {
@@ -76,10 +78,15 @@ export const getSurveyorDashboard = async (req, res, next) => {
       piiStatus: profile?.piiValidated ? 'PII Insurance Validated' : 'PII Review Pending',
     };
 
+    const formattedUpcoming = upcomingInspections.map((j) => ({
+      ...j,
+      reportDueDateYmd: j.reportDueDate ? formatLondonDate(j.reportDueDate) : null,
+    }));
+
     return ApiResponse.success(res, {
       stats,
       profile,
-      upcomingInspections,
+      upcomingInspections: formattedUpcoming,
     });
   } catch (error) {
     next(error);

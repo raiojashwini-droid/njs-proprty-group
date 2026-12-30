@@ -50,7 +50,7 @@ router.post('/quote', createQuote);
 router.post('/quotes/:id/resend', resendQuoteProposal);
 router.put('/quotes/:id', updateQuote);
 router.patch('/quotes/:id', updateQuote);
-router.delete('/quotes/:id', authorizeOwner, softDeleteQuote);
+router.delete('/quotes/:id', softDeleteQuote);
 router.post('/quotes/:id/restore', restoreQuote);
 router.post('/invoices/:id/settle-bacs', settleBacsPayment);
 router.post('/payments/unmatched', recordUnmatchedPayment);

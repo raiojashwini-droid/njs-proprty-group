@@ -3,6 +3,7 @@ import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
 import { sendPostInspectionUpdateEmail } from '../../services/emailService.js';
+import { formatLondonDate } from '../../utils/londonTime.js';
 
 /**
  * Surveyor Menu 4: Site Visits (/surveyor/site-visits)
@@ -25,6 +26,7 @@ export const getSiteVisits = async (req, res, next) => {
         postcode: true,
         inspectionDate: true,
         inspectionTime: true,
+        reportDueDate: true,
         stage: true,
         keyCollectionDetails: true,
         specialInstructions: true,
@@ -42,7 +44,12 @@ export const getSiteVisits = async (req, res, next) => {
       orderBy: { inspectionDate: 'asc' },
     });
 
-    return ApiResponse.success(res, { visits, total: visits.length });
+    const formattedVisits = visits.map((v) => ({
+      ...v,
+      reportDueDateYmd: v.reportDueDate ? formatLondonDate(v.reportDueDate) : null,
+    }));
+
+    return ApiResponse.success(res, { visits: formattedVisits, total: formattedVisits.length });
   } catch (error) {
     next(error);
   }
