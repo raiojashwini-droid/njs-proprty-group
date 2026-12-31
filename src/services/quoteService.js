@@ -183,8 +183,8 @@ export const issueQuote = async ({
 
   const parsedDiscount = parseFloat(discount || 0);
   const netFee = Math.max(0, Math.round((parsedBaseFee - parsedDiscount) * 100) / 100);
-  const vatRate = company.vatStatus === 'REGISTERED' ? 0.20 : 0;
-  const vatAmount = Math.round(netFee * vatRate * 100) / 100;
+  const vatRate = company.vatStatus === 'REGISTERED' ? Number(company.vatRate || 20) : 0;
+  const vatAmount = Math.round(netFee * (vatRate / 100) * 100) / 100;
   const totalAmount = Math.round((netFee + vatAmount) * 100) / 100;
   const validUntilDate = customValidUntil
     ? new Date(customValidUntil)
