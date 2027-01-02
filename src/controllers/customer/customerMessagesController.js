@@ -980,3 +980,80 @@ export const sendCustomerMessage = async (req, res, next) => {
     next(error);
   }
 };
+
+export const toggleAdminThreadReadStatus = async (req, res, next) => {
+  try {
+    const { conversationId } = req.params;
+    const unread = Boolean(req.body?.unread);
+    if (!conversationId) throw ApiError.badRequest('conversationId is required');
+
+    const convVariants = [
+      conversationId,
+      conversationId.replace('conv-user-', 'conv-usr_'),
+    ];
+
+    if (unread) {
+      const latestIncoming = await prisma.message.findFirst({
+        where: {
+          conversationId: { in: convVariants },
+          senderRole: { not: 'ADMIN' },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (latestIncoming) {
+        await prisma.message.update({
+          where: { id: latestIncoming.id },
+          data: { readByAdmin: false },
+        });
+      } else {
+        const latestAny = await prisma.message.findFirst({
+          where: { conversationId: { in: convVariants } },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (latestAny) {
+          await prisma.message.update({
+            where: { id: latestAny.id },
+            data: { readByAdmin: false },
+          });
+        }
+      }
+    } else {
+      await prisma.message.updateMany({
+        where: { conversationId: { in: convVariants }, readByAdmin: false },
+        data: { readByAdmin: true },
+      });
+    }
+
+    return ApiResponse.success(
+      res,
+      { conversationId, unread },
+      unread ? 'Marked as unopened' : 'Marked as opened'
+    );
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteAdminThread = async (req, res, next) => {
+  try {
+    const { conversationId } = req.params;
+    if (!conversationId) throw ApiError.badRequest('conversationId is required');
+
+    const convVariants = [
+      conversationId,
+      conversationId.replace('conv-user-', 'conv-usr_'),
+    ];
+
+    const result = await prisma.message.deleteMany({
+      where: { conversationId: { in: convVariants } },
+    });
+
+    return ApiResponse.success(
+      res,
+      { conversationId, deletedCount: result.count },
+      'Support chat deleted'
+    );
+  } catch (error) {
+    next(error);
+  }
+};

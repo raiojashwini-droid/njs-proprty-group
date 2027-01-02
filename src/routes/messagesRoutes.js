@@ -9,6 +9,8 @@ import {
   getMessageContacts,
   getCustomerMessages,
   sendCustomerMessage,
+  toggleAdminThreadReadStatus,
+  deleteAdminThread,
 } from '../controllers/customer/customerMessagesController.js';
 import {
   listAdminConversations,
@@ -32,6 +34,8 @@ router.post('/admin/conversations/:id/reply', authorizeRoles('ADMIN', 'SUPER_ADM
 router.patch('/admin/conversations/:id/assign', authorizeRoles('ADMIN', 'SUPER_ADMIN'), assignConversation);
 router.patch('/admin/conversations/:id/status', authorizeRoles('ADMIN', 'SUPER_ADMIN'), updateConversationStatus);
 router.post('/admin/reminders/run', authorizeRoles('ADMIN', 'SUPER_ADMIN'), runConversationReminders);
+router.patch('/admin/thread/:conversationId/read-status', authorizeRoles('ADMIN', 'SUPER_ADMIN'), toggleAdminThreadReadStatus);
+router.delete('/admin/thread/:conversationId', authorizeRoles('ADMIN', 'SUPER_ADMIN'), deleteAdminThread);
 
 router.use(authorizeRoles('ADMIN', 'SUPER_ADMIN', 'SURVEYOR', 'CUSTOMER'));
 

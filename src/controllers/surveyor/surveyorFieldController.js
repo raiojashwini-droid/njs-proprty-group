@@ -48,13 +48,16 @@ async function requireAssignedJob(jobId, surveyorId) {
 export const arriveOnSite = async (req, res, next) => {
   try {
     const job = await requireAssignedJob(req.params.id, req.user.id);
-    const { geoLat, geoLng, geoConsent, notes } = req.body || {};
+    const { geoLat, geoLng, geoConsent, notes, arrivedAt } = req.body || {};
     const consent = Boolean(geoConsent);
+    const parsedArrival = arrivedAt ? new Date(arrivedAt) : null;
+    const effectiveArrivedAt =
+      parsedArrival && !Number.isNaN(parsedArrival.getTime()) ? parsedArrival : new Date();
 
     const visit = await prisma.siteVisit.upsert({
       where: { jobId: job.id },
       update: {
-        arrivedAt: new Date(),
+        arrivedAt: effectiveArrivedAt,
         geoConsent: consent,
         ...(consent && geoLat !== undefined ? { geoLat: Number(geoLat) } : {}),
         ...(consent && geoLng !== undefined ? { geoLng: Number(geoLng) } : {}),
@@ -63,7 +66,7 @@ export const arriveOnSite = async (req, res, next) => {
       create: {
         jobId: job.id,
         surveyorId: req.user.id,
-        arrivedAt: new Date(),
+        arrivedAt: effectiveArrivedAt,
         geoConsent: consent,
         geoLat: consent && geoLat !== undefined ? Number(geoLat) : null,
         geoLng: consent && geoLng !== undefined ? Number(geoLng) : null,

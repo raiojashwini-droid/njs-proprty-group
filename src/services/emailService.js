@@ -1112,6 +1112,22 @@ export const sendReportReadyEmail = async ({
   const SENDER_EMAIL = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
   const ENQUIRY_INBOX = process.env.ENQUIRY_NOTIFICATION_EMAIL || env.ENQUIRY_NOTIFICATION_EMAIL || 'info@njspropertygroup.com';
 
+  if (jobId && prisma.emailLog?.findFirst) {
+    const alreadyDelivered = await prisma.emailLog
+      .findFirst({
+        where: {
+          jobId: Number(jobId),
+          templateKey: 'REPORT_READY',
+          status: { not: 'FAILED' },
+        },
+        select: { id: true },
+      })
+      .catch(() => null);
+    if (alreadyDelivered) {
+      return { success: true, deduplicated: true, skippedDuplicate: true };
+    }
+  }
+
   if (to && to.includes('@')) {
     const res = await sendViaProvider({
       from: SENDER_EMAIL,

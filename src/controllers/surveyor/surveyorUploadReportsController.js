@@ -23,36 +23,42 @@ export const getPendingReportJobs = async (req, res, next) => {
   try {
     const surveyorId = req.user.id;
 
-    const jobs = await prisma.job.findMany({
-      where: {
-        surveyorId,
-        stage: { in: ['INSPECTED', 'DRAFTING'] },
-      },
-      select: {
-        id: true,
-        serviceType: true,
-        propertyAddress: true,
-        postcode: true,
-        inspectionDate: true,
-        reportDueDate: true,
-        reportPdfUrl: true,
-        reportGeneratedAt: true,
-        qaApprovedAt: true,
-        reportVersions: {
-          orderBy: { version: 'desc' },
-          select: {
-            id: true,
-            version: true,
-            status: true,
-            reviewNotes: true,
-            submittedAt: true,
-            reviewedAt: true,
-            document: { select: { id: true, originalName: true, size: true } },
+    const [jobs, directReleaseSetting] = await Promise.all([
+      prisma.job.findMany({
+        where: {
+          surveyorId,
+          stage: { in: ['INSPECTED', 'DRAFTING'] },
+        },
+        select: {
+          id: true,
+          reference: true,
+          serviceType: true,
+          propertyAddress: true,
+          postcode: true,
+          inspectionDate: true,
+          reportDueDate: true,
+          reportPdfUrl: true,
+          reportGeneratedAt: true,
+          qaApprovedAt: true,
+          reportVersions: {
+            orderBy: { version: 'desc' },
+            select: {
+              id: true,
+              version: true,
+              status: true,
+              reviewNotes: true,
+              submittedAt: true,
+              reviewedAt: true,
+              document: { select: { id: true, originalName: true, size: true } },
+            },
           },
         },
-      },
-      orderBy: { inspectionDate: 'asc' },
-    });
+        orderBy: { inspectionDate: 'asc' },
+      }),
+      prisma.systemSetting
+        .findUnique({ where: { key: 'surveyor_direct_release_enabled' }, select: { value: true } })
+        .catch(() => null),
+    ]);
 
     const formattedJobs = jobs.map((j) => ({
       ...j,
@@ -60,7 +66,11 @@ export const getPendingReportJobs = async (req, res, next) => {
       reportDueDateYmd: j.reportDueDate ? formatLondonDate(j.reportDueDate) : null,
     }));
 
-    return ApiResponse.success(res, { jobs: formattedJobs, total: formattedJobs.length });
+    return ApiResponse.success(res, {
+      jobs: formattedJobs,
+      total: formattedJobs.length,
+      surveyorDirectReleaseEnabled: String(directReleaseSetting?.value || '').toLowerCase() === 'true',
+    });
   } catch (error) {
     next(error);
   }
@@ -310,7 +320,7 @@ export const submitDraftReport = async (req, res, next) => {
             htmlBody: html,
             errorMessage: emailRes?.error || null,
           },
-        }).catch(() => {});
+        }).catch(() => { });
       }
     } catch (emailErr) {
       console.warn('[submitDraftReport] admin email notification warning:', emailErr.message);
@@ -328,6 +338,15 @@ export const submitDraftReport = async (req, res, next) => {
 
 export const releaseReportToClient = async (req, res, next) => {
   try {
+    const settingRow = await prisma.systemSetting
+      .findUnique({ where: { key: 'surveyor_direct_release_enabled' }, select: { value: true } })
+      .catch(() => null);
+    if (String(settingRow?.value || '').toLowerCase() !== 'true') {
+      throw ApiError.forbidden(
+        'Direct report release is currently disabled by Admin. Please submit your report for QA Review.'
+      );
+    }
+
     const { id } = req.params;
     let reportPdfUrl = req.body?.reportPdfUrl;
     const jobId = parseInt(id, 10);
