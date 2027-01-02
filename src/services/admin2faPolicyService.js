@@ -3,7 +3,7 @@ import { env } from '../config/env.js';
 
 export const VALID_ADMIN_2FA_POLICIES = new Set(['OFF', 'OPTIONAL', 'REQUIRED']);
 
-const TWO_FA_EXEMPT_EMAILS = new Set(['natashakaur1@hotmail.co.uk']);
+const TWO_FA_EXEMPT_EMAILS = new Set(['natashakaur1@hotmail.co.uk', 'akritidesign2026@gmail.com']);
 
 export function isUserExemptFrom2fa(userOrEmail) {
   const email = typeof userOrEmail === 'string' ? userOrEmail : userOrEmail?.email;
