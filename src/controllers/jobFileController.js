@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import PDFDocument from 'pdfkit';
 import { prisma } from '../config/db.js';
 import { getSecondarySurveyorsMap, setSecondarySurveyor } from '../services/availabilityService.js';
 import { ApiError } from '../utils/ApiError.js';
@@ -11,6 +10,8 @@ import {
 } from '../services/emailService.js';
 import { getActiveEmailProvider, sendViaProvider } from '../services/emailProvider.js';
 import { logActivity, getTimelineForJob } from '../services/activityService.js';
+import { buildInvoicePdf, getInvoiceBilling } from '../services/invoicePdfService.js';
+import { getBankDetails } from '../utils/bankDetails.js';
 
 const LOOKUP_CACHE_TTL_MS = 60_000;
 let jobFileLookupsCache = { expiresAt: 0, data: null };
@@ -91,13 +92,6 @@ const manualPaymentSchema = z.object({
   reference: z.string().trim().max(191).optional(),
   notes: z.string().trim().max(1000).optional(),
 });
-
-async function loadSettingsMap(keys) {
-  const rows = await prisma.systemSetting.findMany({
-    where: { key: { in: keys } },
-  });
-  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
-}
 
 /**
  * GET /api/v1/survey-jobs/:id/file
@@ -726,6 +720,15 @@ async function handlePaymentEmail(req, res, next, isReminder) {
       include: {
         invoices: { orderBy: { createdAt: 'desc' } },
         quotes: { where: { deletedAt: null }, orderBy: { createdAt: 'desc' } },
+        lead: {
+          select: {
+            clientType: true,
+            clientCompanyName: true,
+            clientCompanyAddress: true,
+            clientHomeAddress: true,
+            clientHomePostcode: true,
+          },
+        },
       },
     });
     if (!job) throw ApiError.notFound(`Job #${jobId} not found`);
@@ -755,14 +758,8 @@ async function handlePaymentEmail(req, res, next, isReminder) {
       throw ApiError.badRequest('Maximum of 3 payment reminders already sent for this invoice.');
     }
 
-    const settings = await loadSettingsMap([
-      'bank_account_name',
-      'bank_sort_code',
-      'bank_account_number',
-      'company_name',
-      'company_phone',
-      'company_email',
-    ]);
+    // Same source as the client portal, so both always show the same account
+    const bank = await getBankDetails();
 
     const ref = invoice.bacsReference || job.reference;
     const amountStr = Number(invoice.total).toFixed(2);
@@ -787,9 +784,9 @@ async function handlePaymentEmail(req, res, next, isReminder) {
         <p style="margin:4px 0;"><strong>VAT:</strong> £${vatStr}</p>
         <p style="margin:4px 0;"><strong>Total Due:</strong> £${amountStr}</p>
         <p style="margin:4px 0;"><strong>Payment Reference:</strong> ${ref}</p>
-        <p style="margin:4px 0;"><strong>Account Name:</strong> ${settings.bank_account_name || 'NJS Property Group Ltd'}</p>
-        <p style="margin:4px 0;"><strong>Sort Code:</strong> ${settings.bank_sort_code || 'Pending confirmation'}</p>
-        <p style="margin:4px 0;"><strong>Account Number:</strong> ${settings.bank_account_number || 'Pending confirmation'}</p>
+        <p style="margin:4px 0;"><strong>Account Name:</strong> ${bank.accountName}</p>
+        <p style="margin:4px 0;"><strong>Sort Code:</strong> ${bank.sortCode}</p>
+        <p style="margin:4px 0;"><strong>Account Number:</strong> ${bank.accountNumber}</p>
       </div>
       <p>Once transferred, you can confirm payment in your Customer Portal or reply to this email.</p>
       ${buildEmailFooter()}
@@ -797,29 +794,17 @@ async function handlePaymentEmail(req, res, next, isReminder) {
 
     let invoiceAttachment = [];
     try {
-      const pdfBuffer = await new Promise((resolve, reject) => {
-        const doc = new PDFDocument({ size: 'A4', margin: 50 });
-        const chunks = [];
-        doc.on('data', (c) => chunks.push(c));
-        doc.on('end', () => resolve(Buffer.concat(chunks)));
-        doc.on('error', reject);
-        doc.fontSize(18).fillColor('#0B1F4D').text('NJS PROPERTY GROUP LTD', 50, 50);
-        doc.fontSize(9).fillColor('#475569').text('Belmont House, Belmont Road, Uxbridge, UB8 1HE | 0333 305 2777 | info@njspropertygroup.com', 50, 74);
-        doc.fontSize(18).fillColor('#0B1F4D').text('INVOICE', 430, 50, { align: 'right' });
-        doc.moveDown(1.5);
-        doc.fontSize(10).fillColor('#0F172A').text(`Bill To: ${job.clientName || 'Client'}`, 50, 115);
-        doc.text(`Invoice No: ${invoice.invoiceNumber}`, 350, 115, { align: 'right' });
-        doc.text(`Date: ${new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })}`, 350, 130, { align: 'right' });
-        doc.text(`Property: ${job.propertyAddress || 'Subject Property'} ${job.postcode || ''}`, 50, 145);
-        doc.rect(50, 180, 495, 24).fill('#0B1F4D');
-        doc.fillColor('#FFFFFF').fontSize(10).text('DESCRIPTION', 60, 187).text('AMOUNT', 430, 187, { align: 'right', width: 105 });
-        doc.fillColor('#0F172A').fontSize(10).text(`${job.serviceType || 'RICS Survey'} — Site inspection and survey report`, 60, 218, { width: 350 });
-        doc.text(`£${subtotalStr}`, 430, 218, { align: 'right', width: 105 });
-        doc.text(`Subtotal: £${subtotalStr}`, 350, 270, { align: 'right' });
-        doc.text(`VAT: £${vatStr}`, 350, 286, { align: 'right' });
-        doc.fontSize(12).fillColor('#0B1F4D').text(`TOTAL DUE: £${amountStr}`, 350, 306, { align: 'right' });
-        doc.fontSize(9).fillColor('#334155').text(`PAYMENT BY BANK TRANSFER: ${settings.bank_account_name || 'NJS Property Group Ltd'} | Sort Code: ${settings.bank_sort_code || 'Pending'} | Account: ${settings.bank_account_number || 'Pending'} | Ref: ${ref}`, 50, 360, { width: 495 });
-        doc.end();
+      const pdfBuffer = await buildInvoicePdf({
+        reference: ref,
+        date: invoice.createdAt,
+        clientName: job.clientName,
+        ...getInvoiceBilling(job),
+        property: [job.propertyAddress, job.postcode].filter((v, i, all) => v && !(i === 1 && String(all[0] || '').includes(v))).join(', '),
+        serviceType: job.serviceType,
+        subtotal: invoice.subtotal,
+        vatAmount: invoice.vatAmount,
+        total: invoice.total,
+        bank,
       });
       invoiceAttachment = [
         {
@@ -828,7 +813,8 @@ async function handlePaymentEmail(req, res, next, isReminder) {
           contentType: 'application/pdf',
         },
       ];
-    } catch {
+    } catch (pdfErr) {
+      console.error('[handlePaymentEmail] Invoice PDF could not be created:', pdfErr.message);
       invoiceAttachment = [];
     }
 

@@ -22,16 +22,16 @@ scope, deadlines, the expert's relevant expertise and any potential conflicts of
 
 To help us assess your enquiry, please provide:
 
-    · The names of the parties involved, including any relevant companies or insurers, for
+    Â· The names of the parties involved, including any relevant companies or insurers, for
          conflict checks.
 
-    · The property address and a brief summary of the dispute.
-    · The specific questions or issues you need the expert to address.
-    · Any court or tribunal details, case reference, procedural directions and relevant
+    Â· The property address and a brief summary of the dispute.
+    Â· The specific questions or issues you need the expert to address.
+    Â· Any court or tribunal details, case reference, procedural directions and relevant
 
          deadlines.
-    · The current stage of the matter and whether you are represented by a solicitor.
-    · Any relevant documents you are authorised to share, such as pleadings, a
+    Â· The current stage of the matter and whether you are represented by a solicitor.
+    Â· Any relevant documents you are authorised to share, such as pleadings, a
 
          chronology, previous reports, photographs, contracts, correspondence or plans.
 

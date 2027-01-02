@@ -8,8 +8,12 @@ import { notifyAdmins } from '../../services/adminNotificationService.js';
 import { generateTermReference } from '../../utils/references.js';
 import { toCustomerTermDTO } from '../../utils/dto.js';
 import { transitionJobStage } from '../../utils/jobTransitions.js';
+import { realPhoneOrEmpty } from '../../utils/phoneNormalizer.js';
+import { assertQuoteAccepted, getQuoteAcceptanceBlock } from '../../utils/quoteAcceptance.js';
 import {
+  ensureFullTermsContent,
   generateAndStoreSignedTermsPdf,
+  isPlaceholderTermsContent,
   renderTermsFromTemplate,
 } from '../../services/termsTemplateService.js';
 import { buildDocumentDownloadUrl, resolveStoragePath } from '../../utils/fileStorage.js';
@@ -42,6 +46,7 @@ export const getTermsToSign = async (req, res, next) => {
           clientPhone: true,
           serviceType: true,
           stage: true,
+          leadId: true,
           invoices: {
             orderBy: { createdAt: 'desc' },
             take: 1,
@@ -116,6 +121,12 @@ export const getTermsToSign = async (req, res, next) => {
       });
     }
 
+    // Older agreements may hold only a one-line stub: show the client the full terms before signing
+    term = await ensureFullTermsContent(term).catch((err) => {
+      console.error('[getTermsToSign] Failed to load full terms text:', err.message);
+      return term;
+    });
+
     let resultTerm = term;
     if (term) {
       let signedDoc = await prisma.document.findFirst({
@@ -152,9 +163,10 @@ export const getTermsToSign = async (req, res, next) => {
         requiredConfirmations: REQUIRED_CONFIRMATIONS,
         // Never assume an advanced job stage means Terms are signed; rely strictly on DB term.signed.
         signed: Boolean(term.signed),
+        quoteAcceptanceRequired: !term.signed && Boolean(await getQuoteAcceptanceBlock(term.job)),
         signedPdfUrl: term.signed && signedDoc ? buildDocumentDownloadUrl(signedDoc.id) : null,
         customerFields: {
-          customerPhone: term.job?.clientPhone || '',
+          customerPhone: realPhoneOrEmpty(term.job?.clientPhone) || realPhoneOrEmpty(req.user.phone),
           correspondenceAddress: term.job?.propertyAddress || '',
         },
       };
@@ -241,6 +253,16 @@ export const executeDigitalSignature = async (req, res, next) => {
       throw ApiError.badRequest('This survey job has been cancelled and terms cannot be signed.');
     }
 
+    if (!isAdmin) await assertQuoteAccepted(term.job);
+
+    // Never let anyone sign an agreement whose actual terms were missing when they read it
+    if (!term.signed && isPlaceholderTermsContent(term.content)) {
+      const fullTerm = await ensureFullTermsContent(term);
+      throw isPlaceholderTermsContent(fullTerm.content)
+        ? ApiError.badRequest('The full Terms of Engagement are not available yet. Please contact NJS Property Group.')
+        : ApiError.conflict('The full Terms of Engagement have been updated. Please refresh the page, read them and sign again.');
+    }
+
     const resolvedConcerns = String(
       clientConcerns ??
         customerOrderFields?.clientConcerns ??
@@ -279,7 +301,7 @@ export const executeDigitalSignature = async (req, res, next) => {
     }
 
     const customerSupplied = {
-      ...(customerPhone ? { customerPhone: String(customerPhone).trim() } : {}),
+      ...(realPhoneOrEmpty(customerPhone) ? { customerPhone: realPhoneOrEmpty(customerPhone) } : {}),
       ...(resolvedCorrespondenceAddress ? { correspondenceAddress: resolvedCorrespondenceAddress } : {}),
       ...(resolvedSecondCustomerName ? { secondCustomerName: resolvedSecondCustomerName } : {}),
       ...(resolvedConcerns ? { clientConcerns: resolvedConcerns } : {}),

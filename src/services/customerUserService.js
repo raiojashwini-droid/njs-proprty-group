@@ -3,14 +3,15 @@ import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/db.js';
 import { env } from '../config/env.js';
-import { normalizeUkPhoneForStorage } from '../utils/phoneNormalizer.js';
+import { normalizeUkPhoneForStorage, realPhoneOrEmpty } from '../utils/phoneNormalizer.js';
 
 /**
  * Ensures a CUSTOMER user exists in the database `users` table.
  * If not, creates them with status PENDING and a random unusable password hash.
  * Links all matching leads and jobs to this user's clientId.
  */
-export const ensureCustomerUser = async ({ email, name, phone }) => {
+export const ensureCustomerUser = async ({ email, name, phone: suppliedPhone }) => {
+  const phone = realPhoneOrEmpty(suppliedPhone);
   const cleanEmail = (email || '').toLowerCase().trim();
   if (!cleanEmail || !cleanEmail.includes('@')) {
     return null;
@@ -43,7 +44,7 @@ export const ensureCustomerUser = async ({ email, name, phone }) => {
     if ((!user.name || user.name === 'Valued Client') && name) {
       updates.name = name.trim();
     }
-    if (!user.phone && phone) {
+    if (!realPhoneOrEmpty(user.phone) && phone) {
       updates.phone = normalizeUkPhoneForStorage(phone) || String(phone).trim();
     }
     if (Object.keys(updates).length > 0) {

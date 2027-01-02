@@ -78,6 +78,27 @@ function parseInclusions(raw) {
     .filter(Boolean);
 }
 
+const AGE_BAND_META = {
+  'pre-1837': { year: 1830, legacyBand: 'pre-1900' },
+  '1837-1901': { year: 1880, legacyBand: 'pre-1900' },
+  '1902-1918': { year: 1910, legacyBand: '1900-1945' },
+  '1919-1939': { year: 1930, legacyBand: '1900-1945' },
+  '1940-1969': { year: 1955, legacyBand: '1945-2000' },
+  '1970-1979': { year: 1975, legacyBand: '1945-2000' },
+  '1980-1999': { year: 1990, legacyBand: '1945-2000' },
+  '2000-2009': { year: 2005, legacyBand: 'post-2000' },
+  '2010-present': { year: 2020, legacyBand: 'post-2000' },
+  'new-build': { year: 2026, legacyBand: 'post-2000' },
+  unknown: { year: null, legacyBand: 'all' },
+};
+
+const normalizeAgeBandKey = (raw) =>
+  String(raw || 'all')
+    .trim()
+    .toLowerCase()
+    .replace(/[–—]/g, '-')
+    .replace(/\s+/g, '-');
+
 /**
  * Compute an authoritative quote estimate strictly from DB RateCard + PricingRule + SystemSetting.
  * Never trusts any client-supplied price or fee.
@@ -89,8 +110,11 @@ export async function calculateQuoteEstimate(input = {}) {
   const postcode = String(input.postcode || '').trim().toUpperCase();
   const propertyType = String(input.propertyType || 'all').trim().toLowerCase();
   const bedrooms = parseInt(input.bedrooms ?? 3, 10) || 3;
-  const ageBand = String(input.ageBand || 'all').trim().toLowerCase();
-  const propertyAge = input.propertyAge !== undefined && input.propertyAge !== '' ? parseInt(input.propertyAge, 10) : null;
+  const ageBand = normalizeAgeBandKey(input.ageBand);
+  const ageBandInfo = AGE_BAND_META[ageBand] || null;
+  const legacyAgeBand = ageBandInfo ? ageBandInfo.legacyBand : ageBand;
+  const rawPropertyAge = input.propertyAge !== undefined && input.propertyAge !== '' ? parseInt(input.propertyAge, 10) : null;
+  const propertyAge = Number.isFinite(rawPropertyAge) ? rawPropertyAge : (ageBandInfo?.year ?? null);
   const propertyValue = parseValueBand(input.propertyValue ?? input.approxValue);
   const listedBuilding = Boolean(input.listedBuilding);
   const unusualProperty = Boolean(input.unusualProperty);
@@ -147,8 +171,16 @@ export async function calculateQuoteEstimate(input = {}) {
     const cardPropType = String(c.propertyType || 'all').toLowerCase();
     if (cardPropType !== 'all' && cardPropType !== propertyType) return false;
 
-    const cardAgeBand = String(c.ageBand || 'all').toLowerCase();
-    if (cardAgeBand !== 'all' && ageBand !== 'all' && cardAgeBand !== ageBand) return false;
+    const cardAgeBand = normalizeAgeBandKey(c.ageBand);
+    if (
+      cardAgeBand !== 'all' &&
+      ageBand !== 'all' &&
+      ageBand !== 'unknown' &&
+      cardAgeBand !== ageBand &&
+      cardAgeBand !== legacyAgeBand
+    ) {
+      return false;
+    }
 
     if (propertyValue !== null) {
       if (c.valueBandMin !== null && propertyValue.lessThan(c.valueBandMin)) return false;
@@ -196,7 +228,7 @@ export async function calculateQuoteEstimate(input = {}) {
       const thresholdYear = parseInt(matchVal, 10);
       if (Number.isFinite(thresholdYear) && propertyAge !== null && propertyAge < thresholdYear) {
         applies = true;
-      } else if (ageBand === 'pre-1900' && thresholdYear >= 1900) {
+      } else if ((ageBand === 'pre-1900' || legacyAgeBand === 'pre-1900') && thresholdYear >= 1900) {
         applies = true;
       }
     } else if (rType === 'EXTRA' && matchVal) {

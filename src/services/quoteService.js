@@ -1,5 +1,6 @@
 import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
+import { realPhoneOrEmpty } from '../utils/phoneNormalizer.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { logActivity } from './activityService.js';
 import { sendPortalActivationEmail } from './emailService.js';
@@ -7,11 +8,23 @@ import { sendStage1WelcomeEmail, sendStage2QuoteIssuedEmail } from './twoStageEm
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
 import { generateQuoteReference, generateLeadReference } from '../utils/references.js';
 import { formatClientPartyLabel } from '../utils/clientParty.js';
+import { foldExtrasIntoInclusions, parseQuoteInclusions } from '../utils/quoteExtras.js';
+
+const addressWords = (address) => String(address || '').toLowerCase().match(/[a-z0-9]+/g)?.join(' ') || '';
+
+/** True when one address is the other with more detail on the end, or when the saved one is only a placeholder. */
+const isSameProperty = (savedAddress, newAddress) => {
+  const saved = addressWords(savedAddress);
+  const wanted = addressWords(newAddress);
+  if (/^(|n a|subject property|uk property|uk property enquiry)$/.test(saved)) return true;
+  return `${saved} `.startsWith(`${wanted} `) || `${wanted} `.startsWith(`${saved} `);
+};
 
 /**
  * Single source of truth for issuing quotations in the system.
  * Atomic transaction supersedes previous active quotes, sets safe sequential reference,
  * updates lead status/estimatedValue, dispatches emails and deduplicated notifications.
+ * With asDraft the quote is only saved for internal review: nothing reaches the client and a live quote stays live.
  */
 export const issueQuote = async ({
   leadId,
@@ -19,20 +32,27 @@ export const issueQuote = async ({
   baseFee,
   discount = 0,
   serviceType,
-  inclusions,
+  inclusions: suppliedInclusions,
+  asDraft = false,
   validUntil: customValidUntil,
   issuedBy,
   clientEmail: fallbackEmail,
   clientName: fallbackName,
-  clientPhone: fallbackPhone,
+  clientPhone: suppliedPhone,
   propertyAddress: fallbackAddress,
 }) => {
+  const fallbackPhone = realPhoneOrEmpty(suppliedPhone);
   const rawLeadId = leadId !== undefined && leadId !== null ? String(leadId).trim() : '';
   const rawJobId = jobId !== undefined && jobId !== null ? String(jobId).trim() : '';
   const cleanFallbackEmail = fallbackEmail ? String(fallbackEmail).toLowerCase().trim() : '';
 
   if (!rawLeadId && !rawJobId && !cleanFallbackEmail) {
     throw ApiError.badRequest('Quote must be linked to a valid leadId, jobId, or client email.');
+  }
+
+  // The quote form used to send this dummy address when the email was left blank, which put unrelated clients on one lead
+  if (cleanFallbackEmail === 'client@example.co.uk') {
+    throw ApiError.badRequest("Please enter the client's real email address before issuing a quotation.");
   }
 
   // 1. Fetch Lead or Job by numeric ID, prefixed ID (LEAD-123 / JOB-123), reference string, or email fallback
@@ -77,21 +97,26 @@ export const issueQuote = async ({
   if (isCompletedOrCancelledTarget) {
     resolvedFallbackEmail = (cleanFallbackEmail || lead?.clientEmail || job?.clientEmail || '').toLowerCase().trim();
     resolvedFallbackName = fallbackName || lead?.clientName || job?.clientName || '';
-    resolvedFallbackPhone = fallbackPhone || lead?.clientPhone || job?.clientPhone || '';
+    resolvedFallbackPhone = fallbackPhone || realPhoneOrEmpty(lead?.clientPhone) || realPhoneOrEmpty(job?.clientPhone);
     resolvedFallbackAddress = fallbackAddress || lead?.propertyAddress || job?.propertyAddress || '';
     lead = null;
     job = null;
   }
 
   if (!lead && !job && resolvedFallbackEmail && resolvedFallbackEmail.includes('@')) {
-    lead = await prisma.lead.findFirst({
+    const openLeadQuery = {
       where: {
         clientEmail: resolvedFallbackEmail,
         status: { notIn: ['CONVERTED', 'LOST'] },
         jobs: { none: {} },
       },
       orderBy: { createdAt: 'desc' },
-    });
+    };
+    // Found by email alone, a client's open lead may be for another property; that one must not be overwritten
+    lead =
+      !rawLeadId && !rawJobId && resolvedFallbackAddress
+        ? (await prisma.lead.findMany(openLeadQuery)).find((l) => isSameProperty(l.propertyAddress, resolvedFallbackAddress)) || null
+        : await prisma.lead.findFirst(openLeadQuery);
     if (!lead) {
       const contact = await prisma.contact.findFirst({
         where: { email: resolvedFallbackEmail },
@@ -176,10 +201,16 @@ export const issueQuote = async ({
     );
   }
 
-  const parsedBaseFee = parseFloat(baseFee);
-  if (isNaN(parsedBaseFee) || parsedBaseFee <= 0) {
+  const surveyFee = parseFloat(baseFee);
+  if (isNaN(surveyFee) || surveyFee <= 0) {
     throw ApiError.badRequest('Valid positive quote base fee is required.');
   }
+  // Invoices, terms and emails all read baseFee as the full net fee, so chosen extras belong in it
+  const { extrasTotal, inclusions: pricedInclusions } = foldExtrasIntoInclusions(suppliedInclusions);
+  const parsedBaseFee = Math.round((surveyFee + extrasTotal) * 100) / 100;
+  const inclusions = asDraft
+    ? JSON.stringify({ ...parseQuoteInclusions(pricedInclusions), surveyType: targetSurveyType })
+    : pricedInclusions;
 
   const parsedDiscount = parseFloat(discount || 0);
   const netFee = Math.max(0, Math.round((parsedBaseFee - parsedDiscount) * 100) / 100);
@@ -194,7 +225,7 @@ export const issueQuote = async ({
   const recentCutoff = new Date(Date.now() - 30 * 1000);
   const duplicateRecentQuote = await prisma.quote.findFirst({
     where: {
-      status: 'SENT',
+      status: asDraft ? 'DRAFT' : 'SENT',
       baseFee: parsedBaseFee,
       totalAmount,
       createdAt: { gte: recentCutoff },
@@ -209,7 +240,7 @@ export const issueQuote = async ({
   if (duplicateRecentQuote) {
     return {
       quote: duplicateRecentQuote,
-      emailSent: true,
+      emailSent: !asDraft,
       emailError: null,
       deduplicated: true,
     };
@@ -220,7 +251,7 @@ export const issueQuote = async ({
 
   // 4. Atomic Transaction: Supersede active quotes, create new quote, update lead/job
   const supersedeWhere = {
-    status: { in: ['DRAFT', 'SENT'] },
+    status: { in: asDraft ? ['DRAFT'] : ['DRAFT', 'SENT'] },
     OR: [
       ...(parsedLeadId ? [{ leadId: parsedLeadId }] : []),
       ...(parsedJobId ? [{ jobId: parsedJobId }] : []),
@@ -258,12 +289,13 @@ export const issueQuote = async ({
             'Photographic Defect Schedule',
             company.vatStatus === 'REGISTERED' ? '20% UK VAT Included' : 'VAT Not Applicable',
           ]),
-        status: 'SENT',
+        status: asDraft ? 'DRAFT' : 'SENT',
         validUntil: validUntilDate,
-        sentAt: new Date(),
-        sentById: parsedSentById,
+        sentAt: asDraft ? null : new Date(),
+        sentById: asDraft ? null : parsedSentById,
       },
     });
+    if (asDraft) return createdQuote;
 
     // Update lead status, estimated value, and selected serviceType
     if (parsedLeadId) {
@@ -294,6 +326,10 @@ export const issueQuote = async ({
 
     return createdQuote;
   }, { maxWait: 10000, timeout: 15000 });
+
+  if (asDraft) {
+    return { quote: newQuote, emailSent: false, emailError: null };
+  }
 
   // 5. Ensure Customer User exists in users table (Status: PENDING if new)
   let customerUser = null;

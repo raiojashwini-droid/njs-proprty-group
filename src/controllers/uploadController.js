@@ -9,6 +9,7 @@ import {
   validateUploadedMagicBytes,
 } from '../utils/fileStorage.js';
 import { assertUploadPermission } from './documentController.js';
+import { saveDocumentBlob } from '../services/documentBlobService.js';
 
 const cleanupFiles = (files) => {
   for (const f of files) {
@@ -65,6 +66,7 @@ export const handleSingleUpload = (defaultDocType) => async (req, res, next) => 
         version: existingCount + 1,
       },
     });
+    await saveDocumentBlob(doc.id, req.file.path);
 
     const downloadUrl = buildDocumentDownloadUrl(doc.id);
 
@@ -127,6 +129,7 @@ export const handleMultipleUploads = (defaultDocType) => async (req, res, next) 
           version: 1,
         },
       });
+      await saveDocumentBlob(doc.id, file.path);
 
       const downloadUrl = buildDocumentDownloadUrl(doc.id);
       uploaded.push({

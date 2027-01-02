@@ -4,6 +4,7 @@ import { ApiResponse } from '../utils/ApiResponse.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { logActivity } from '../services/activityService.js';
 import { issueQuote } from '../services/quoteService.js';
+import { parseQuoteInclusions } from '../utils/quoteExtras.js';
 import { renderStage2QuoteEmail, sendStage2QuoteIssuedEmail } from '../services/twoStageEmailService.js';
 import {
   sendQuoteAcceptedEmail,
@@ -177,6 +178,7 @@ export const previewQuoteEmail = async (req, res, next) => {
       clientType,
       clientCompanyName,
       additionalClients,
+      includedExtras,
     } = req.body || {};
 
     let resolvedClientType = clientType;
@@ -222,6 +224,7 @@ export const previewQuoteEmail = async (req, res, next) => {
       discount: parsedDiscount,
       vatAmount,
       totalAmount,
+      includedExtras,
       isLsdSource: Boolean(isLsdSource),
       lsdEstimate,
     });
@@ -250,6 +253,7 @@ export const createQuote = async (req, res, next) => {
       discount = 0,
       surveyType,
       inclusions,
+      status,
       validDays = 30,
       clientEmail,
       clientName,
@@ -263,8 +267,10 @@ export const createQuote = async (req, res, next) => {
 
     const validUntil = new Date();
     validUntil.setDate(validUntil.getDate() + validDays);
+    const asDraft = String(status || '').toUpperCase() === 'DRAFT';
 
     const result = await issueQuote({
+      asDraft,
       leadId,
       jobId,
       baseFee,
@@ -285,7 +291,9 @@ export const createQuote = async (req, res, next) => {
     return ApiResponse.created(
       res,
       { quote, emailSent, emailError, recipientEmail },
-      emailSent
+      asDraft
+        ? `Draft quote ${quote.reference} saved. Nothing was sent to the client`
+        : emailSent
         ? `Quote ${quote.reference} issued and formal proposal emailed to client`
         : `Quote ${quote.reference} issued in portal (Email delivery: ${emailError || 'Resend not configured'})`
     );
@@ -522,6 +530,26 @@ export const resendQuoteProposal = async (req, res, next) => {
     const to = quote.lead?.clientEmail || quote.job?.clientEmail;
     if (!to || !to.includes('@')) {
       throw ApiError.badRequest('No valid client email address found for this quotation.');
+    }
+
+    // A draft from the quote form has never reached the client, so it is issued properly (account, emails, lead status)
+    if (quote.status === 'DRAFT' && quote.leadId && !quote.jobId) {
+      const details = parseQuoteInclusions(quote.inclusions);
+      const issued = await issueQuote({
+        leadId: quote.leadId,
+        baseFee: Number(quote.baseFee),
+        discount: details.discount || 0,
+        serviceType: details.surveyType,
+        inclusions: quote.inclusions,
+        issuedBy: req.user?.id,
+      });
+      return ApiResponse.success(
+        res,
+        { quoteId: issued.quote.id, reference: issued.quote.reference, emailSent: issued.emailSent, recipientEmail: to, emailError: issued.emailError },
+        issued.emailSent
+          ? `Quotation ${issued.quote.reference} sent to ${to}`
+          : `Quotation ${issued.quote.reference} issued, but the email was not sent (${issued.emailError || 'Email delivery failed'})`
+      );
     }
 
     const emailRes = await sendStage2QuoteIssuedEmail({

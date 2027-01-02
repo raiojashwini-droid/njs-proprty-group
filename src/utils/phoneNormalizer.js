@@ -14,6 +14,17 @@ export function normalizePhoneDigits(raw) {
   return digits;
 }
 
+/**
+ * The quote form used to save this dummy number when the phone was left blank.
+ * It is reserved for fictional use, so it is never a real client's number.
+ */
+const DUMMY_PHONE_DIGITS = '07700900000';
+
+/** Returns the phone number, or '' when it is missing or is the old dummy number. */
+export function realPhoneOrEmpty(raw) {
+  return normalizePhoneDigits(raw) === DUMMY_PHONE_DIGITS ? '' : String(raw ?? '').trim();
+}
+
 export function normalizeUkPhoneForStorage(raw) {
   const cleaned = String(raw ?? '')
     .trim()

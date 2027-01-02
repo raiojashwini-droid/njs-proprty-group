@@ -2,6 +2,7 @@ import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { notifyAdmins } from '../../services/adminNotificationService.js';
+import { assertQuoteAccepted, getQuoteAcceptanceBlock } from '../../utils/quoteAcceptance.js';
 import { CUSTOMER_JOB_SELECT, toCustomerInvoiceDTO } from '../../utils/dto.js';
 import {
   generateUniquePaymentReference,
@@ -25,6 +26,7 @@ export const getCustomerInvoices = async (req, res, next) => {
           job: {
             select: {
               ...CUSTOMER_JOB_SELECT,
+              leadId: true,
               lead: {
                 select: {
                   clientType: true,
@@ -60,6 +62,8 @@ export const getCustomerInvoices = async (req, res, next) => {
         status: isJobPaid ? 'PAID' : dto.status,
         paymentReference: ref,
         bankDetails,
+        quoteAcceptanceRequired:
+          !isJobPaid && inv.status === 'PENDING' && Boolean(await getQuoteAcceptanceBlock(inv.job)),
       });
     }
 
@@ -122,6 +126,8 @@ export const payInvoiceWithCard = async (req, res, next) => {
     if (invoice.job?.cancelled) {
       throw ApiError.badRequest('This survey job has been cancelled and payment cannot be submitted.');
     }
+
+    if (!isAdmin) await assertQuoteAccepted(invoice.job);
 
     const termsSigned = Boolean(invoice.job?.terms?.some((t) => t.signed));
     if (!termsSigned) {

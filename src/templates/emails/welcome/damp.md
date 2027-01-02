@@ -50,7 +50,7 @@ explain why and discuss the next steps with you.
     4. Report and review: Your surveyor will prepare a clear report, which is reviewed
          internally before issue.
 
-    5. Report delivery: We aim to send your PDF report within 3­5 working days of the
+    5. Report delivery: We aim to send your PDF report within 3â€“5 working days of the
          inspection. We'll let you know if the scope or circumstances affect this timescale.
 
     6. Ongoing support: Your surveyor will be available to discuss the findings and answer

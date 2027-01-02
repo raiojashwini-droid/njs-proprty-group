@@ -9,6 +9,7 @@ import { ensureCustomerUser, ensureContactRecord } from '../services/customerUse
 import { buildPhoneSearchVariants, normalizeUkPhoneForStorage } from '../utils/phoneNormalizer.js';
 import { logActivity } from '../services/activityService.js';
 import { normalizeLeadStatus } from '../utils/jobStages.js';
+import { findAgreedQuote, renderTermsFromTemplate } from '../services/termsTemplateService.js';
 import { DASHBOARD_COUNTER_WHERE } from '../utils/dashboardDefinitions.js';
 import { formatClientPartyLabel, sanitizeAdditionalClients } from '../utils/clientParty.js';
 import { generateLeadReference, generateInvoiceNumber, generateTermReference } from '../utils/references.js';
@@ -349,14 +350,25 @@ export const updateLeadStatus = async (req, res, next) => {
           const existingTerm = await prisma.term.findFirst({ where: { jobId } });
           if (!existingTerm) {
             try {
+              const termsJob = await prisma.job.findUnique({ where: { id: jobId } });
+              const renderedTerms = await renderTermsFromTemplate({
+                serviceType: termsJob.serviceType,
+                job: termsJob,
+                quote:
+                  (await findAgreedQuote(termsJob)) ||
+                  (Number(lead.estimatedValue) > 0 ? { totalAmount: Number(lead.estimatedValue) } : null),
+                preferApproved: true,
+              });
               await prisma.term.create({
                 data: {
                   reference: `TRM-2026-${jobId}`,
                   jobId,
                   clientName: lead.clientName,
                   clientEmail: lead.clientEmail,
-                  documentTitle: `${lead.serviceType} Terms of Engagement`,
-                  content: 'RICS Standard Terms of Engagement',
+                  documentTitle: renderedTerms.documentTitle,
+                  templateId: renderedTerms.templateId,
+                  templateVersion: renderedTerms.templateVersion,
+                  content: renderedTerms.renderedContent,
                   signed: false,
                 },
               });

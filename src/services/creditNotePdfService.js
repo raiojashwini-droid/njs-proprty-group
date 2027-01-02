@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import PDFDocument from 'pdfkit';
 import { prisma } from '../config/db.js';
+import { saveDocumentBlob } from './documentBlobService.js';
 import { STORAGE_ROOT } from '../utils/fileStorage.js';
 
 export async function generateCreditNotePdf({
@@ -66,6 +67,7 @@ export async function generateCreditNotePdf({
       visibleToCustomer: true,
     },
   });
+  await saveDocumentBlob(document.id, absPath);
 
   return document;
 }

@@ -43,7 +43,7 @@ What to expect
     4. Valuation and report: Your valuer will analyse relevant market evidence and
          prepare a report setting out the valuation and its basis.
 
-    5. Report delivery: We aim to send your PDF report within 3­5 working days of the
+    5. Report delivery: We aim to send your PDF report within 3â€“5 working days of the
          inspection. We'll let you know if the agreed scope or circumstances aIect this
          timescale.
 

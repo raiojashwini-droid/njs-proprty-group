@@ -288,6 +288,10 @@ export const approveQaReport = async (req, res, next) => {
       }
     }
 
+    if (!promotedReportUrl) {
+      throw ApiError.badRequest('No report PDF has been uploaded for this job yet. Please upload the report before releasing it to the client.');
+    }
+
     // Dispatch Official Final Report Ready Email BEFORE transitioning to Stage 6 (COMPLETE)
     let emailSent = false;
     let emailError = null;

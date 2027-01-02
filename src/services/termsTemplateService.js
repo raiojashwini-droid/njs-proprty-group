@@ -4,7 +4,9 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import PDFDocument from 'pdfkit';
 import { prisma } from '../config/db.js';
+import { saveDocumentBlob } from './documentBlobService.js';
 import { ApiError } from '../utils/ApiError.js';
+import { realPhoneOrEmpty } from '../utils/phoneNormalizer.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import {
   STORAGE_ROOT,
@@ -254,6 +256,69 @@ export function getMissingFieldsForTemplate(rawBody = '', company = {}) {
   return missingFields;
 }
 
+// A placeholder saved in Settings (all digits zero) must never be printed on a contract
+const isRealVatNumber = (vatNumber) => /[1-9]/.test(String(vatNumber || ''));
+
+const cleanPropertyAddress = (job) => {
+  const address = [job?.propertyAddress, job?.postcode]
+    .map((part) => String(part || '').trim())
+    .filter((part) => part && !/^(n\/a|subject property(,\s*n\/a)?)$/i.test(part))
+    .join(', ');
+  return address || 'To be confirmed';
+};
+
+/**
+ * The quotation the contract is based on: the accepted one, otherwise the latest one sent.
+ * Quotes sent before the job existed are linked through the lead only.
+ */
+export async function findAgreedQuote(job) {
+  if (!job?.id) return null;
+  const quotes = await prisma.quote.findMany({
+    where: {
+      deletedAt: null,
+      status: { in: ['ACCEPTED', 'SENT'] },
+      OR: [{ jobId: job.id }, ...(job.leadId ? [{ jobId: null, leadId: job.leadId }] : [])],
+    },
+    orderBy: { createdAt: 'desc' },
+  });
+  return quotes.find((q) => q.status === 'ACCEPTED') || quotes[0] || null;
+}
+
+// Every real template is several thousand characters; older records hold only a one-line stub
+const MIN_TERMS_LENGTH = 1000;
+export const isPlaceholderTermsContent = (content) =>
+  String(content || '')
+    .replace(/^={10,}[\s\S]*?={10,}\s*/m, '')
+    .split('--- CUSTOMER-SUPPLIED DETAILS AT SIGNING ---')[0]
+    .trim().length < MIN_TERMS_LENGTH;
+
+/**
+ * Replaces a one-line stub on an unsigned agreement with the full terms for its service.
+ * Signed agreements are never altered.
+ */
+export async function ensureFullTermsContent(term) {
+  if (!term || term.signed || !term.jobId || !isPlaceholderTermsContent(term.content)) return term;
+
+  const job = await prisma.job.findUnique({ where: { id: term.jobId } });
+  if (!job) return term;
+  const rendered = await renderTermsFromTemplate({
+    serviceType: job.serviceType,
+    job,
+    quote: await findAgreedQuote(job),
+    preferApproved: true,
+  });
+  if (isPlaceholderTermsContent(rendered.renderedContent)) return term;
+
+  const data = {
+    content: rendered.renderedContent,
+    documentTitle: rendered.documentTitle,
+    templateId: rendered.templateId,
+    templateVersion: rendered.templateVersion,
+  };
+  const { count } = await prisma.term.updateMany({ where: { id: term.id, signed: false }, data });
+  return count > 0 ? { ...term, ...data } : term;
+}
+
 export const renderTermsFromTemplate = async ({
   serviceType = '',
   templateId = null,
@@ -311,9 +376,8 @@ export const renderTermsFromTemplate = async ({
   const clientName = (customerSupplied.clientName || job?.clientName || 'Client').trim();
   const secondClientName = (customerSupplied.secondCustomerName || 'None').trim();
   const clientEmail = (job?.clientEmail || '').trim();
-  const clientPhone = (customerSupplied.customerPhone || job?.clientPhone || 'To be confirmed at signing').trim();
-  const propertyAddress =
-    [job?.propertyAddress, job?.postcode].filter(Boolean).join(', ') || 'Subject Property';
+  const clientPhone = (customerSupplied.customerPhone || realPhoneOrEmpty(job?.clientPhone) || 'To be confirmed at signing').trim();
+  const propertyAddress = cleanPropertyAddress(job);
   const correspondenceAddress = (customerSupplied.correspondenceAddress || propertyAddress).trim();
   const jobRef = job?.reference || 'NJS-PENDING';
   const resolvedService = serviceType || job?.serviceType || tmpl.title;
@@ -464,7 +528,7 @@ export const renderTermsFromTemplate = async ({
     [
       /\[VAT number or not registered\]/gi,
       company.vatStatus === 'REGISTERED'
-        ? company.vatNumber
+        ? isRealVatNumber(company.vatNumber) ? company.vatNumber : 'To be confirmed'
         : company.vatStatus === 'NOT_REGISTERED'
           ? 'Not VAT registered'
           : '[VAT number or not registered]',
@@ -526,7 +590,7 @@ export const renderTermsFromTemplate = async ({
     FEE_TOTAL: feeDisplay,
     VAT_TEXT: vatText,
     COMPANY_PHONE: company.phoneMain,
-    VAT_NUMBER: company.vatNumber || vatText,
+    VAT_NUMBER: isRealVatNumber(company.vatNumber) ? company.vatNumber : vatText,
     TEMPLATE_ID: tmpl.templateId,
     TEMPLATE_VERSION: tmpl.version,
   };
@@ -553,7 +617,7 @@ export const renderTermsFromTemplate = async ({
     `Access Details: ${accessDetails}`,
     `Service: ${resolvedService}`,
     `Agreed Fee: ${feeDisplay} (${vatText})`,
-    `VAT: ${vatText}${company.vatStatus === 'REGISTERED' && company.vatNumber ? ` (VAT No: ${company.vatNumber})` : ''}`,
+    `VAT: ${vatText}${company.vatStatus === 'REGISTERED' && isRealVatNumber(company.vatNumber) ? ` (VAT No: ${company.vatNumber})` : ''}`,
     `Inspection Date: ${inspectionDate}`,
     `Assigned Surveyor: ${resolvedSurveyor}`,
     '====================================================================',
@@ -576,7 +640,7 @@ export const renderTermsFromTemplate = async ({
 
 export const generateAndStoreSignedTermsPdf = async ({
   term,
-  job,
+  job: suppliedJob,
   uploadedById = null,
   customerSupplied = {},
 }) => {
@@ -596,11 +660,21 @@ export const generateAndStoreSignedTermsPdf = async ({
     vatNumber: '',
   }));
 
-  const latestQuote = job?.id
-    ? await prisma.quote
-        .findFirst({ where: { jobId: job.id, deletedAt: null }, orderBy: { createdAt: 'desc' } })
-        .catch(() => null)
+  // Callers pass differing subsets of the job, so read the full, current record
+  const jobId = suppliedJob?.id || term?.jobId;
+  const freshJob = jobId
+    ? await prisma.job.findUnique({ where: { id: jobId } }).catch(() => null)
     : null;
+  const job = freshJob ? { ...suppliedJob, ...freshJob } : suppliedJob;
+
+  const [agreedQuote, agreedInvoice] = job?.id
+    ? await Promise.all([
+        findAgreedQuote(job).catch(() => null),
+        prisma.invoice
+          .findFirst({ where: { jobId: job.id, status: { not: 'CANCELLED' } }, orderBy: { createdAt: 'desc' } })
+          .catch(() => null),
+      ])
+    : [null, null];
 
   const docxLogoDarkPath = path.resolve(__dirname, '../../public/images/terms/image2.png');
   const docxBannerPath = path.resolve(__dirname, '../../public/images/terms/image4.png');
@@ -612,18 +686,19 @@ export const generateAndStoreSignedTermsPdf = async ({
   const hasRicsBadge = fs.existsSync(docxRicsBadgePath);
 
   const clientName = term?.clientName || job?.clientName || 'Client';
-  const secondClientName = String(customerSupplied?.secondClientName || '').trim();
+  const secondClientName = String(
+    customerSupplied?.secondCustomerName || customerSupplied?.secondClientName || ''
+  ).trim();
   const fullClientDisplay = secondClientName && secondClientName.toLowerCase() !== 'none' && secondClientName.toLowerCase() !== 'n/a'
     ? `${clientName}\n${secondClientName}`
     : clientName;
   const clientAddress =
     customerSupplied?.correspondenceAddress ||
     job?.clientHomeAddress ||
-    [job?.propertyAddress, job?.postcode].filter(Boolean).join(', ') ||
-    '';
-  const clientPhone = customerSupplied?.customerPhone || job?.clientPhone || '';
+    cleanPropertyAddress(job);
+  const clientPhone = customerSupplied?.customerPhone || realPhoneOrEmpty(job?.clientPhone);
   const clientEmail = term?.clientEmail || job?.clientEmail || '';
-  const propertyAddress = [job?.propertyAddress, job?.postcode].filter(Boolean).join(', ') || 'Subject Property';
+  const propertyAddress = cleanPropertyAddress(job);
   const rawPrice = job?.purchasePrice
     ? Number(job.purchasePrice).toLocaleString('en-GB')
     : customerSupplied?.purchasePrice
@@ -643,11 +718,12 @@ export const generateAndStoreSignedTermsPdf = async ({
     customerSupplied?.specificConcerns ||
     '';
   const surveyTypeText = job?.serviceType || term?.documentTitle || 'RICS Property Survey';
-  const totalAmount = latestQuote?.totalAmount ?? job?.quotes?.[0]?.totalAmount ?? null;
-  const feeText = totalAmount != null ? `£${Number(totalAmount).toFixed(2)}` : '£';
+  const totalAmount =
+    [agreedQuote?.totalAmount, agreedInvoice?.total, job?.quotes?.[0]?.totalAmount].find((v) => Number(v) > 0) ?? null;
+  const feeText = totalAmount != null ? `£${Number(totalAmount).toFixed(2)}` : 'As per issued quotation';
   const vatText =
-    company.vatStatus === 'REGISTERED' && company.vatNumber
-      ? company.vatNumber
+    company.vatStatus === 'REGISTERED'
+      ? isRealVatNumber(company.vatNumber) ? company.vatNumber : 'To be confirmed'
       : 'N/A';
 
   await new Promise((resolve, reject) => {
@@ -875,9 +951,13 @@ export const generateAndStoreSignedTermsPdf = async ({
 
     // ================= PAGE 3+: STANDARD TERMS OF ENGAGEMENT =================
     doc.addPage();
+    let termsTitleY = 85;
     if (hasBanner) {
       try {
-        doc.image(docxBannerPath, 45, 28, { width: 505 });
+        const banner = doc.openImage(docxBannerPath);
+        doc.image(banner, 45, 28, { width: 505 });
+        // Title starts below the logos, whatever the banner height
+        termsTitleY = 28 + (505 * banner.height) / banner.width + 14;
       } catch {
         // ignore
       }
@@ -891,7 +971,7 @@ export const generateAndStoreSignedTermsPdf = async ({
     doc.font('Helvetica-Bold').fontSize(11).fillColor('#0f172a').text(
       `${String(company.companyLegalName || 'NJS PROPERTY GROUP LTD').toUpperCase()} STANDARD TERMS OF ENGAGEMENT`,
       45,
-      hasBanner ? 112 : 85,
+      termsTitleY,
       { width: 505, align: 'center' }
     );
     doc.moveDown(0.8);
@@ -899,11 +979,11 @@ export const generateAndStoreSignedTermsPdf = async ({
     let cleanedContent = stripInternalReviewContent(String(term.content || ''))
       .replace(/^={10,}[\s\S]*?={10,}\s*/m, '')
       .trim();
-    const stdIdx = cleanedContent.search(/(?:NJS PROPERTY GROUP LTD\s+)?STANDARD TERMS OF ENGAGEMENT/i);
+    const stdIdx = cleanedContent.search(/^[ \t]*(?:NJS PROPERTY GROUP LTD\s+)?STANDARD TERMS OF ENGAGEMENT[ \t]*$/im);
     if (stdIdx !== -1) {
       cleanedContent = cleanedContent
         .slice(stdIdx)
-        .replace(/^(?:NJS PROPERTY GROUP LTD\s+)?STANDARD TERMS OF ENGAGEMENT\s*/i, '')
+        .replace(/^\s*(?:NJS PROPERTY GROUP LTD\s+)?STANDARD TERMS OF ENGAGEMENT\s*/i, '')
         .trim();
     }
     const pdfBody = cleanedContent || `${term.documentTitle || 'Terms of Engagement'}\n\n${surveyTypeText}`.trim();
@@ -989,6 +1069,7 @@ export const generateAndStoreSignedTermsPdf = async ({
       version: existingCount + 1,
     },
   });
+  await saveDocumentBlob(createdDoc.id, absPath);
 
   return {
     document: createdDoc,

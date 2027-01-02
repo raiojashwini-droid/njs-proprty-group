@@ -756,11 +756,22 @@ model Document {
   payments          Payment[]
   reportVersions    ReportVersion[]
   messageAttachments Message[]     @relation("MessageAttachments")
+  blob              DocumentBlob?
 
   @@index([jobId])
   @@index([uploadedById])
   @@index([type])
   @@map("documents")
+}
+
+model DocumentBlob {
+  id         Int      @id @default(autoincrement())
+  documentId Int      @unique
+  fileData   Bytes    @db.LongBlob
+  createdAt  DateTime @default(now())
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@map("document_blobs")
 }
 
 enum ReportStatus {

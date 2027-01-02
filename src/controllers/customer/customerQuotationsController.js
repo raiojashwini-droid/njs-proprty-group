@@ -6,6 +6,7 @@ import { notifyAdmins } from '../../services/adminNotificationService.js';
 import { generateJobReference, generateTermReference, generateInvoiceNumber } from '../../utils/references.js';
 import { CUSTOMER_JOB_SELECT, toCustomerQuoteDTO } from '../../utils/dto.js';
 import { renderTermsFromTemplate } from '../../services/termsTemplateService.js';
+import { JOB_STAGE_STEPS, normalizeJobStage } from '../../utils/jobStages.js';
 import { logActivity, recordQuoteView } from '../../services/activityService.js';
 
 /**
@@ -200,6 +201,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
           quote = await prisma.quote.findFirst({
             where: {
               deletedAt: null,
+              NOT: { status: 'DRAFT', jobId: null },
               AND: [
                 {
                   OR: [
@@ -224,6 +226,11 @@ export const acceptCustomerQuotation = async (req, res, next) => {
         !quote.deletedAt &&
         ((userId && quote.job?.clientId === userId) ||
           (isVerifiedCustomer && !quote.jobId && quote.lead?.clientEmail?.toLowerCase() === userEmail) ||
+          // Same rule as the quotations list: job not linked to a portal account yet, matched by email
+          (isVerifiedCustomer &&
+            quote.job &&
+            !quote.job.clientId &&
+            [quote.job.clientEmail, quote.lead?.clientEmail].some((e) => e?.toLowerCase().trim() === userEmail)) ||
           req.user?.role === 'ADMIN')
     );
 
@@ -236,6 +243,9 @@ export const acceptCustomerQuotation = async (req, res, next) => {
     }
 
     // 3. Status validity & idempotency
+    if (quote.status === 'DRAFT' && !quote.jobId) {
+      throw ApiError.badRequest('This quotation has not been issued yet.');
+    }
     if (quote.status === 'SUPERSEDED' || quote.status === 'EXPIRED' || quote.status === 'DECLINED') {
       throw ApiError.badRequest(`This quotation is no longer valid (status: ${quote.status}).`);
     }
@@ -303,6 +313,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
 
       // Ensure Job record exists and is set to QUOTE_ACCEPTED
       let activeJobId = quote.jobId || quote.job?.id || null;
+      let keepProgress = false;
       if (!activeJobId && leadTargetId) {
         const existingLeadJob = await tx.job.findFirst({
           where: { leadId: leadTargetId },
@@ -344,10 +355,39 @@ export const acceptCustomerQuotation = async (req, res, next) => {
           data: { jobId: activeJobId },
         });
       } else {
+        const [currentJob, paidInvoice, signedTerm, openInvoice] = await Promise.all([
+          tx.job.findUnique({ where: { id: activeJobId }, select: { stage: true } }),
+          tx.invoice.findFirst({ where: { jobId: activeJobId, status: 'PAID' }, select: { id: true } }),
+          tx.term.findFirst({
+            where: {
+              jobId: activeJobId,
+              signed: true,
+              NOT: { documentTitle: { startsWith: '[SUPERSEDED]' } },
+            },
+            orderBy: { signedAt: 'desc' },
+            select: { signedAt: true },
+          }),
+          tx.invoice.findFirst({ where: { jobId: activeJobId }, select: { total: true } }),
+        ]);
+        const currentStage = normalizeJobStage(currentJob?.stage);
+
+        // Terms already signed for this same quote and fee, i.e. the client only forgot to press accept.
+        // A revised quote is issued after signing, so it still needs a fresh signature.
+        const signedForThisQuote = Boolean(
+          signedTerm?.signedAt &&
+            new Date(signedTerm.signedAt) >= new Date(quote.sentAt || quote.createdAt) &&
+            (!openInvoice || Number(openInvoice.total) === totalFee)
+        );
+        // Accepting late must never move a job backwards or wipe its signature / payment
+        keepProgress =
+          JOB_STAGE_STEPS[currentStage] >= JOB_STAGE_STEPS.PAID || Boolean(paidInvoice) || signedForThisQuote;
+        const keepStage =
+          keepProgress && JOB_STAGE_STEPS[currentStage] > JOB_STAGE_STEPS.QUOTE_ACCEPTED;
+
         await tx.job.update({
           where: { id: activeJobId },
           data: {
-            stage: 'QUOTE_ACCEPTED',
+            ...(keepStage ? {} : { stage: 'QUOTE_ACCEPTED' }),
             serviceType,
             propertyAddress,
             postcode,
@@ -361,7 +401,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
 
       // Check existing Invoice status before deciding whether to reset/override Term & Invoice
       const existingInvoice = await tx.invoice.findFirst({ where: { jobId: activeJobId } });
-      const isAlreadyPaid = existingInvoice?.status === 'PAID';
+      const keepTermAndInvoice = keepProgress || existingInvoice?.status === 'PAID';
 
       // Ensure Term record exists and reflects the newly accepted quote (rendered server-side from verbatim client template)
       const existingTerm = await tx.term.findFirst({ where: { jobId: activeJobId } });
@@ -393,7 +433,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             signed: false,
           },
         });
-      } else if (!isAlreadyPaid) {
+      } else if (!keepTermAndInvoice) {
         await tx.term.update({
           where: { id: existingTerm.id },
           data: {
@@ -425,7 +465,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
             requestedAt: new Date(),
           },
         });
-      } else if (!isAlreadyPaid) {
+      } else if (!keepTermAndInvoice) {
         await tx.invoice.update({
           where: { id: existingInvoice.id },
           data: {
@@ -440,7 +480,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
         });
       }
 
-      return { jobId: activeJobId, quote: updatedQuote };
+      return { jobId: activeJobId, quote: updatedQuote, keepProgress };
     }, { maxWait: 15000, timeout: 60000 });
 
     const activeJobId = transactionResult.jobId;
@@ -482,9 +522,11 @@ export const acceptCustomerQuotation = async (req, res, next) => {
           userId,
           role: 'CUSTOMER',
           title: `✓ Quotation Accepted (${quoteRef})`,
-          desc: `You accepted your quotation for ${propertyAddress}. Please review and execute your RICS Terms of Engagement.`,
+          desc: transactionResult.keepProgress
+            ? `You accepted your quotation for ${propertyAddress}.`
+            : `You accepted your quotation for ${propertyAddress}. Please review and execute your RICS Terms of Engagement.`,
           type: 'terms',
-          link: '/customer/terms-to-sign',
+          link: transactionResult.keepProgress ? '/customer/track-my-survey' : '/customer/terms-to-sign',
         },
       }).catch(async (err) => {
         console.error('[Customer Quote Accepted Notification error]:', err.message);
@@ -498,7 +540,7 @@ export const acceptCustomerQuotation = async (req, res, next) => {
       leadId: quote.leadId || null,
       jobReference: quote.job?.reference || quoteRef,
       amount: `£${totalAmountStr}`,
-      summary: `Client accepted quotation ${quoteRef} for ${propertyAddress}. Next: send Terms of Engagement.`,
+      summary: `Client accepted quotation ${quoteRef} for ${propertyAddress}.${transactionResult.keepProgress ? '' : ' Next: send Terms of Engagement.'}`,
       link: (() => {
         const qs = new URLSearchParams();
         if (recipientEmail) qs.set('email', recipientEmail);

@@ -54,12 +54,22 @@ export const getPreviousSurveys = async (req, res, next) => {
           orderBy: { version: 'desc' },
           take: 1,
         },
+        qaApprovedAt: true,
+        documents: {
+          where: { visibleToCustomer: true, type: 'REPORT_FINAL' },
+          select: { id: true },
+          orderBy: { createdAt: 'desc' },
+          take: 1,
+        },
       },
       orderBy: { inspectionDate: 'desc' },
     });
 
-    const formatted = previousSurveys.map((s) => {
-      const releasedDoc = s.reportVersions?.[0]?.document || null;
+    const formatted = previousSurveys.map(({ qaApprovedAt, documents, ...s }) => {
+      // Same rule as My Reports: a report uploaded without a version row is still a released report
+      const releasedDoc = qaApprovedAt
+        ? s.reportVersions?.[0]?.document || documents?.[0] || null
+        : null;
       return {
         ...s,
         surveyor: toCustomerSurveyorDTO(s.surveyor),

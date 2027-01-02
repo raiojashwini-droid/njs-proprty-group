@@ -295,7 +295,8 @@ export const createSurveyJob = async (req, res, next) => {
           clientName: clientName.trim(),
           clientPhone: clientPhone || existingJob.clientPhone,
           serviceType: serviceType || existingJob.serviceType,
-          stage: targetStage !== 'QUOTE' ? targetStage : existingJob.stage,
+          // A customer re-submitting an instruction must never move the existing job's stage
+          stage: req.user?.role === 'CUSTOMER' ? existingJob.stage : targetStage,
           postcode: postcode.toUpperCase().trim(),
           specialInstructions: specialInstructions || existingJob.specialInstructions,
           keyCollectionDetails: keyCollectionDetails || existingJob.keyCollectionDetails,
@@ -346,10 +347,24 @@ export const createSurveyJob = async (req, res, next) => {
   }
 };
 
+// Surveyors may only move their own jobs through inspection and drafting, up to admin QA review
+const SURVEYOR_ALLOWED_STAGES = ['INSPECTED', 'DRAFTING', 'QA_REVIEW'];
+
+const assertSurveyorAssignedToJob = (job, user) => {
+  if (user?.role === 'SURVEYOR' && (!user.id || job.surveyorId !== user.id)) {
+    throw ApiError.forbidden('You can only update jobs assigned to you');
+  }
+};
+
 export const updateJobStage = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { newStage, reason } = req.body;
+    const isSurveyor = req.user?.role === 'SURVEYOR';
+
+    if (!isSurveyor && req.user?.role !== 'ADMIN') {
+      throw ApiError.forbidden('Only NJS Admin or the assigned surveyor can change a job stage');
+    }
 
     const targetStage = normalizeJobStage(newStage);
 
@@ -383,11 +398,20 @@ export const updateJobStage = async (req, res, next) => {
       throw ApiError.notFound(`Job not found with identifier: ${id}`);
     }
 
+    assertSurveyorAssignedToJob(job, req.user);
+    if (isSurveyor && !SURVEYOR_ALLOWED_STAGES.includes(targetStage)) {
+      throw ApiError.forbidden('Surveyors can only move a job to Inspected, Drafting or QA Review');
+    }
+
+    // A surveyor's QA submission is internal: the client hears nothing until Admin releases the report
+    const isInternalQaSubmission = isSurveyor && targetStage === 'QA_REVIEW';
+
     // Workflow Transition Matrix Enforcement
     if (!isValidTransition(job.stage, targetStage)) {
       const allowed = ALLOWED_TRANSITIONS[job.stage] || [];
       throw ApiError.badRequest(
-        `Invalid stage transition from "${job.stage}" to "${targetStage}". Allowed transitions from "${job.stage}": ${allowed.length ? allowed.join(', ') : 'None (Terminal stage)'
+        `Invalid stage transition from "${job.stage}" to "${targetStage}". Allowed transitions from "${job.stage}": ${
+          allowed.length ? allowed.join(', ') : 'None (Terminal stage)'
         }`
       );
     }
@@ -406,22 +430,16 @@ export const updateJobStage = async (req, res, next) => {
     }
 
     if (targetStage === 'COMPLETE') {
-      const hasReportUrl = Boolean(job.reportPdfUrl && String(job.reportPdfUrl).trim());
-      const [reportDoc, releasedVersion] = hasReportUrl
-        ? [null, null]
-        : await Promise.all([
-          prisma.document.findFirst({
-            where: { jobId: job.id, type: { in: ['REPORT_FINAL', 'REPORT_DRAFT'] } },
+      // "Report Delivered" must mean the client can download it: approved, final and visible to them
+      const releasedDoc = job.qaApprovedAt
+        ? await prisma.document.findFirst({
+            where: { jobId: job.id, type: 'REPORT_FINAL', visibleToCustomer: true },
             select: { id: true },
-          }),
-          prisma.reportVersion.findFirst({
-            where: { jobId: job.id, status: { in: ['APPROVED', 'RELEASED'] } },
-            select: { id: true },
-          }),
-        ]);
-      if (!hasReportUrl && !reportDoc && !releasedVersion) {
+          })
+        : null;
+      if (!releasedDoc) {
         throw ApiError.badRequest(
-          'Cannot move job to Stage 6 (Complete) before a report PDF has been uploaded and issued to the client.'
+          'Cannot move job to Stage 6 (Complete) before the report PDF has been approved and released to the client. Please use "Approve & Release" or "Upload & Send Report".'
         );
       }
     }
@@ -445,7 +463,7 @@ export const updateJobStage = async (req, res, next) => {
     }
 
     // In-app Notifications for intermediate inspection & drafting stages
-    if (['INSPECTED', 'DRAFTING', 'QA_REVIEW'].includes(targetStage)) {
+    if (!isInternalQaSubmission && ['INSPECTED', 'DRAFTING', 'QA_REVIEW'].includes(targetStage)) {
       try {
         let targetCustomerId = job.clientId || null;
         if (job.clientEmail && job.clientEmail.includes('@')) {
@@ -578,7 +596,7 @@ export const updateJobStage = async (req, res, next) => {
       QA_REVIEW: 'REPORT_BEING_PREPARED',
     };
     const mappedEventKey = stageEventMap[targetStage];
-    if (mappedEventKey && targetStage !== job.stage) {
+    if (mappedEventKey && targetStage !== job.stage && !isInternalQaSubmission) {
       try {
         const clientEmail = job.clientEmail || updated.clientEmail;
         if (clientEmail && clientEmail.includes('@')) {
@@ -654,17 +672,13 @@ export const assignSurveyor = async (req, res, next) => {
           action: 'COOLING_OFF_OVERRIDE',
           details: `Admin overrode 14-day cooling-off warning (earliest ${coolingOff.earliestStartDate}) for inspection ${inspectionDate}. Reason: ${req.body.coolingOffOverrideReason || 'Admin confirmed'}`,
         },
-      }).catch(() => { });
+      }).catch(() => {});
     }
 
-    // Determine new stage: move to BOOKED only if an inspection date is being set and job hasn't progressed past BOOKED
-    const postBookedStages = ['INSPECTED', 'DRAFTING', 'QA_REVIEW', 'COMPLETE'];
-    const nextStage =
-      inspectionDate &&
-        !postBookedStages.includes(currentJob.stage) &&
-        isValidTransition(currentJob.stage, 'BOOKED')
-        ? 'BOOKED'
-        : currentJob.stage;
+    // Determine new stage: move to BOOKED only if an inspection date is being set
+    const nextStage = inspectionDate && isValidTransition(currentJob.stage, 'BOOKED')
+      ? 'BOOKED'
+      : currentJob.stage;
 
     const job = await prisma.$transaction(async (tx) => {
       const updatedJob = await tx.job.update({
@@ -850,7 +864,7 @@ export const rescheduleSurveyJob = async (req, res, next) => {
         if (surveyorExists) {
           validSurveyorId = surveyorExists.id;
         } else {
-          // surveyor ID provided but not found — keep existing assignment
+            // surveyor ID provided but not found — keep existing assignment
           console.warn(`[rescheduleSurveyJob] Surveyor ID ${parsedSurveyorId} not found; keeping existing surveyorId ${job.surveyorId}`);
         }
       }
@@ -927,7 +941,7 @@ export const rescheduleSurveyJob = async (req, res, next) => {
             where: { jobId: updated.id, status: 'SCHEDULED' },
             data: { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: reason || 'Rescheduled' },
           })
-          .catch(() => { });
+          .catch(() => {});
         await prisma.appointment
           .create({
             data: {
@@ -939,7 +953,7 @@ export const rescheduleSurveyJob = async (req, res, next) => {
               notes: reason || 'Rescheduled',
             },
           })
-          .catch(() => { });
+          .catch(() => {});
       }
     }
 
@@ -991,7 +1005,7 @@ export const rescheduleSurveyJob = async (req, res, next) => {
                 status: emailRes?.success ? 'SENT' : 'FAILED',
                 errorMessage: emailRes?.error || null,
               },
-            }).catch(() => { });
+            }).catch(() => {});
           }
         }
 
@@ -1042,7 +1056,7 @@ export const rescheduleSurveyJob = async (req, res, next) => {
         reason: reason || null,
         emailSent: rescheduleEmailSent,
       },
-    }).catch(() => { });
+    }).catch(() => {});
 
     return ApiResponse.success(
       res,
@@ -1178,6 +1192,8 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
     });
     if (!job) throw ApiError.notFound('Survey job not found');
 
+    assertSurveyorAssignedToJob(job, req.user);
+
     if (job.cancelled) {
       throw ApiError.badRequest('Cannot confirm inspection went ahead for a cancelled job.');
     }
@@ -1220,7 +1236,7 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
         where: { jobId: job.id, status: 'SCHEDULED' },
         data: { status: 'COMPLETED' },
       })
-      .catch(() => { });
+      .catch(() => {});
 
     let emailSent = false;
     let emailError = null;
@@ -1251,11 +1267,11 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
     }
     const formattedDueUk = parsedDueDate
       ? new Date(parsedDueDate).toLocaleDateString('en-GB', {
-        timeZone: 'Europe/London',
-        day: '2-digit',
-        month: '2-digit',
-        year: 'numeric',
-      })
+          timeZone: 'Europe/London',
+          day: '2-digit',
+          month: '2-digit',
+          year: 'numeric',
+        })
       : null;
     if (targetUserId) {
       await prisma.notification.create({
@@ -1269,7 +1285,7 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
           type: 'inspection',
           link: '/customer/track-my-survey',
         },
-      }).catch(() => { });
+      }).catch(() => {});
       notificationCreated = true;
     }
 
@@ -1280,7 +1296,7 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
         action: 'INSPECTION_WENT_AHEAD_CONFIRMED',
         details: `Inspection went ahead confirmed by ${req.user?.name || 'Admin'} (due=${formattedDueUk || '4-5 working days'}, emailSent=${emailSent}, notificationCreated=${notificationCreated})`,
       },
-    }).catch(() => { });
+    }).catch(() => {});
 
     await logActivity({
       jobId: job.id,
@@ -1291,7 +1307,7 @@ export const confirmInspectionWentAhead = async (req, res, next) => {
         ? `Inspection went ahead confirmed; client notified (report due on ${formattedDueUk}).`
         : 'Inspection went ahead confirmed; client notified (4-5 working days for report).',
       metadata: { emailSent, notificationCreated, reportDueDate: formattedDueUk },
-    }).catch(() => { });
+    }).catch(() => {});
 
     return ApiResponse.success(
       res,
@@ -1358,7 +1374,7 @@ export const updateReportDueDate = async (req, res, next) => {
         ? `Report due date set to ${nextDueYmd} (UK) for ${job.surveyor?.name || 'Surveyor'} by ${req.user?.name || 'Admin'}.`
         : `Report due date cleared by ${req.user?.name || 'Admin'}.`,
       metadata: { reportDueDateYmd: nextDueYmd },
-    }).catch(() => { });
+    }).catch(() => {});
 
     // Notify client when report due date is set or changed
     if (nextDueYmd && nextDueYmd !== previousDueYmd && job.clientEmail) {
@@ -1379,7 +1395,7 @@ export const updateReportDueDate = async (req, res, next) => {
 
     // If set to today's UK date, trigger due-day reminders immediately without waiting for the hourly scan
     if (nextDueYmd && nextDueYmd === formatLondonDate(new Date())) {
-      runReportDueReminderScan().catch(() => { });
+      runReportDueReminderScan().catch(() => {});
     }
 
     return ApiResponse.success(

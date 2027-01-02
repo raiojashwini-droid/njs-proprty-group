@@ -14,13 +14,12 @@ import { sendViaProvider, maskSensitiveLinks } from './emailProvider.js';
 import { isUserInactiveByEmail } from './emailAutomationService.js';
 import { getCompanyConfig } from '../config/companyConfig.js';
 import { ensureCustomerUser, generateActivationToken } from './customerUserService.js';
+import { parseQuoteInclusions } from '../utils/quoteExtras.js';
 import { STORAGE_ROOT } from '../utils/fileStorage.js';
 import {
-  renderWelcomeHeaderHtml,
   renderActivationBlockHtml,
   renderLoginToBookButtonHtml,
-  renderSignatureBlockHtml,
-  renderWelcomeFooterLogosHtml,
+  renderWelcomeShellHtml,
 } from '../templates/emails/welcome/_partials.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -451,20 +450,7 @@ export async function getStageTemplate(stageKey) {
 
 export async function wrapCustomerEmailHtml(bodyHtml, useClientWelcomeChrome = false, headerTitle = 'NJS PROPERTY GROUP') {
   if (useClientWelcomeChrome) {
-    const [signatureHtml, footerLogosHtml] = await Promise.all([
-      renderSignatureBlockHtml(),
-      Promise.resolve(renderWelcomeFooterLogosHtml()),
-    ]);
-    return `
-      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-        ${renderWelcomeHeaderHtml('NJS Property Group', 'WELCOME EMAIL')}
-        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
-          ${bodyHtml}
-          ${signatureHtml}
-          ${footerLogosHtml}
-        </div>
-      </div>
-    `;
+    return renderWelcomeShellHtml({ subject: headerTitle, bodyHtml });
   }
   return `
     <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:620px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
@@ -614,7 +600,11 @@ async function dispatchCustomerStageEmail({
           : templateKey === 'STAGE_2_QUOTE_ISSUED'
             ? 'NJS PROPERTY GROUP — OFFICIAL QUOTATION'
             : 'NJS PROPERTY GROUP';
-      wrappedHtml = await wrapCustomerEmailHtml(bodyHtml, useClientWelcomeChrome, stageHeaderTitle);
+      wrappedHtml = await wrapCustomerEmailHtml(
+        bodyHtml,
+        useClientWelcomeChrome,
+        useClientWelcomeChrome ? subject : stageHeaderTitle
+      );
 
       const from = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
       const attemptDedupeKey = `${dedupeKey}:attempt:${Date.now()}:${Math.random().toString(36).slice(2, 6)}`;
@@ -811,24 +801,12 @@ export async function renderWelcomeEmailForService({
   };
 
   const rawSubject = renderTemplateStrict(tpl.subject, vars).trim();
-  const subject = /^\[WELCOME EMAIL\]/i.test(rawSubject) ? rawSubject : `[WELCOME EMAIL] ${rawSubject}`;
+  // Templates saved with the old "[WELCOME EMAIL]" tag are cleaned too
+  const subject = rawSubject.replace(/^\s*\[WELCOME EMAIL\]\s*/i, '');
   let bodyHtml = renderTemplateStrict(tpl.bodyHtml, vars);
   bodyHtml = stripAttachmentMentionWhenEmpty(bodyHtml, loadedAttachments.length);
 
-  const [signatureHtml, footerLogosHtml] = await Promise.all([
-    renderSignatureBlockHtml(),
-    Promise.resolve(renderWelcomeFooterLogosHtml()),
-  ]);
-  const fullHtml = `
-      <div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
-        ${renderWelcomeHeaderHtml('NJS Property Group')}
-        <div style="padding:26px 28px;color:#1e293b;font-size:14px;line-height:1.65;">
-          ${bodyHtml}
-          ${signatureHtml}
-          ${footerLogosHtml}
-        </div>
-      </div>
-    `;
+  const fullHtml = await renderWelcomeShellHtml({ subject, bodyHtml });
 
   return {
     spec,
@@ -1018,6 +996,24 @@ export async function sendStage1WelcomeEmail({ lead, force = false, manualServic
   }
 }
 
+const HOME_SURVEY_DISPLAY_NAMES = {
+  'level-2': 'RICS Home Survey Level 2',
+  'level-2-valuation': 'RICS Home Survey Level 2 with Valuation',
+  'level-3': 'RICS Home Survey Level 3',
+  'level-3-valuation': 'RICS Home Survey Level 3 with Valuation',
+};
+
+/** One clear service name for the quote email, e.g. "Building L3 (RICS Level 3)" -> "RICS Home Survey Level 3". */
+export function getQuoteServiceDisplayName(serviceType) {
+  return (
+    HOME_SURVEY_DISPLAY_NAMES[resolveWelcomeServiceSlug(serviceType)] ||
+    String(serviceType || 'RICS Home Survey')
+      .replace(/\s*\(Matrimonial\/Tax\/Probate\)/gi, '')
+      .replace(/\s*\((with\s+(?:RICS\s+)?Valuation)\)/gi, ' $1')
+      .trim()
+  );
+}
+
 /**
  * Single unified renderer for Stage 2 Quote Issued Email AND SendQuoteModal Preview.
  * Guarantees Preview HTML === Sent Email HTML === EmailLog.htmlBody.
@@ -1037,6 +1033,7 @@ export async function renderStage2QuoteEmail({
   isLsdSource = false,
   lsdEstimate = null,
   templateOverride = null,
+  includedExtras = [],
 } = {}) {
   const loadedCompany = await getCompanyConfig().catch(() => ({}));
   const company = {
@@ -1062,6 +1059,8 @@ export async function renderStage2QuoteEmail({
         ? Number(quote.vatAmount)
         : null;
   const resolvedDiscount = Number(discount || 0);
+  const extrasInFee = parseQuoteInclusions(quote?.inclusions).includedExtras || includedExtras || [];
+  const includedItems = [...getQuoteServiceInclusions(getQuoteServiceDisplayName(serviceType)), ...extrasInFee.map((extra) => extra.name)];
   const feeStr = `£${resolvedTotal.toFixed(2)}`;
   const vatLabel = company.vatStatus === 'REGISTERED' ? 'inc. 20% UK VAT' : 'VAT not applicable';
   const rawAddr = String(propertyAddress || '').trim();
@@ -1071,10 +1070,7 @@ export async function renderStage2QuoteEmail({
   const safeAddress = !isPlaceholderAddr && rawAddr
     ? (validPostcode && !rawAddr.toUpperCase().includes(validPostcode.toUpperCase()) ? `${rawAddr}, ${validPostcode}` : rawAddr)
     : validPostcode || 'your property enquiry';
-  const safeService = String(serviceType || 'RICS Home Survey')
-    .replace(/\s*\(Matrimonial\/Tax\/Probate\)/gi, '')
-    .replace(/\s*\((with\s+(?:RICS\s+)?Valuation)\)/gi, ' $1')
-    .trim();
+  const safeService = getQuoteServiceDisplayName(serviceType);
   const safeName = String(clientName || 'Client').trim();
   const safeLink = quoteLink || `${getFrontendBaseUrl()}/customer/my-quotations`;
   const companyPhone = company.telephoneDisplay || company.phoneMain || process.env.COMPANY_PHONE_DISPLAY || '';
@@ -1165,7 +1161,7 @@ export async function renderStage2QuoteEmail({
         WHAT IS INCLUDED IN YOUR SURVEY SERVICE
       </div>
       <ul style="margin:0;padding-left:18px;color:#334155;font-size:13px;line-height:1.75;">
-        ${getQuoteServiceInclusions(safeService).map((item) => `<li>${escapeHtml(item)}</li>`).join('\n        ')}
+        ${includedItems.map((item) => `<li>${escapeHtml(item)}</li>`).join('\n        ')}
       </ul>
     </div>
 

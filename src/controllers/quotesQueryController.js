@@ -2,6 +2,7 @@ import { prisma } from '../config/db.js';
 import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { resolveCanonicalQuoteStatus } from '../utils/quoteStatus.js';
+import { parseQuoteInclusions } from '../utils/quoteExtras.js';
 
 function buildQuotesWhere(query = {}) {
   const {
@@ -201,7 +202,10 @@ function enrichQuoteRow(q) {
     clientEmail: q.job?.clientEmail || q.lead?.clientEmail || '',
     propertyAddress: q.job?.propertyAddress || q.lead?.propertyAddress || '',
     postcode: q.job?.postcode || q.lead?.postcode || '',
-    serviceType: q.job?.serviceType || q.lead?.serviceType || 'RICS Level 2 Home Survey',
+    // A draft may be for a different service than the one the lead currently shows
+    serviceType:
+      (q.status === 'DRAFT' && !q.jobId && parseQuoteInclusions(q.inclusions).surveyType) ||
+      q.job?.serviceType || q.lead?.serviceType || 'RICS Level 2 Home Survey',
     source: q.lead?.source || 'DIRECT',
     surveyorName: q.job?.surveyor?.name || null,
     canonicalStatus: canonical,

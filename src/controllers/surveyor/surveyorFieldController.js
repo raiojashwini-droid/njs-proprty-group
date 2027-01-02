@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
 import { prisma } from '../../config/db.js';
+import { saveDocumentBlob } from '../../services/documentBlobService.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import {
@@ -241,6 +242,7 @@ export const uploadJobPhotos = async (req, res, next) => {
           element: element ? String(element).trim() : null,
         },
       });
+      await saveDocumentBlob(doc.id, file.path);
       created.push({
         id: doc.id,
         originalName: doc.originalName,

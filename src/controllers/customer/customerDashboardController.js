@@ -82,7 +82,7 @@ export const getCustomerDashboard = async (req, res, next) => {
             clientEmail: userEmail,
           },
           include: {
-            quotes: { orderBy: { createdAt: 'desc' }, take: 1 },
+            quotes: { where: { status: { not: 'DRAFT' } }, orderBy: { createdAt: 'desc' }, take: 1 },
           },
           orderBy: { createdAt: 'desc' },
         });

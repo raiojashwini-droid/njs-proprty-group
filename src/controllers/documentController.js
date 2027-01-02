@@ -4,6 +4,7 @@ import { ApiError } from '../utils/ApiError.js';
 import { ApiResponse } from '../utils/ApiResponse.js';
 import { sendReportReadyEmail } from '../services/emailService.js';
 import { logActivity } from '../services/activityService.js';
+import { getDocumentBlob, saveDocumentBlob } from '../services/documentBlobService.js';
 import {
   ALLOWED_MIMES_BY_DOC_TYPE,
   DOCUMENT_TYPES,
@@ -136,7 +137,10 @@ export const downloadDocument = async (req, res, next) => {
     }
 
     const fullPath = resolveStoragePath(doc.storagePath);
-    if (!fullPath || !fs.existsSync(fullPath)) {
+    const hasDiskFile = Boolean(fullPath && fs.existsSync(fullPath));
+    const dbBlob = !hasDiskFile ? await getDocumentBlob(doc.id) : null;
+
+    if (!hasDiskFile && !dbBlob) {
       throw ApiError.notFound('Document file is unavailable on storage');
     }
 
@@ -146,9 +150,14 @@ export const downloadDocument = async (req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'private, no-store');
 
-    const stream = fs.createReadStream(fullPath);
-    stream.on('error', (err) => next(err));
-    stream.pipe(res);
+    if (hasDiskFile) {
+      const stream = fs.createReadStream(fullPath);
+      stream.on('error', (err) => next(err));
+      stream.pipe(res);
+    } else {
+      res.setHeader('Content-Length', dbBlob.length);
+      res.send(dbBlob);
+    }
   } catch (error) {
     next(error);
   }
@@ -209,6 +218,7 @@ export const uploadProtectedDocument = async (req, res, next) => {
         version: existingCount + 1,
       },
     });
+    await saveDocumentBlob(doc.id, req.file.path);
 
     const downloadUrl = buildDocumentDownloadUrl(doc.id);
     let emailSent = false;

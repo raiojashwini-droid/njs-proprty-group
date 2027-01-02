@@ -353,6 +353,7 @@ export const getNotifications = async (req, res, next) => {
       } else if (isCustomer && userEmail) {
         const clientQuotes = await prisma.quote.findMany({
           where: {
+            status: { not: 'DRAFT' },
             OR: [
               { job: { clientEmail: userEmail } },
               { lead: { clientEmail: userEmail } },
@@ -1120,7 +1121,20 @@ export const markAllAsRead = async (req, res, next) => {
  */
 export const createNotification = async (req, res, next) => {
   try {
-    const { userId, userEmail, recipientEmail, customerEmail, jobId, jobRef, role, title, desc, type = 'booking', amount, link } = req.body;
+    const { jobId, jobRef, role, title, desc, type = 'booking', amount, link } = req.body;
+    let { userId, userEmail, recipientEmail, customerEmail } = req.body;
+
+    // Surveyors may only alert the Admin desk or themselves, never a client (even via userId/email)
+    if (req.user?.role === 'SURVEYOR') {
+      const targetRole = String(role || '').toUpperCase();
+      if (targetRole !== 'ADMIN' && targetRole !== 'SURVEYOR') {
+        throw ApiError.forbidden('Surveyors cannot send notifications to clients.');
+      }
+      userId = targetRole === 'SURVEYOR' ? req.user.id : null;
+      userEmail = null;
+      recipientEmail = null;
+      customerEmail = null;
+    }
 
     if (!title || !desc) {
       throw ApiError.badRequest('Title and description are required');

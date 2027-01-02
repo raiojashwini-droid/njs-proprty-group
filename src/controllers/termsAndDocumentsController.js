@@ -12,6 +12,7 @@ import {
   PROPOSED_SERVICE_MAPPING,
   getTermsConfig,
   updateTermsConfig,
+  ensureFullTermsContent,
   renderTermsFromTemplate,
   getMissingFieldsForTemplate,
 } from '../services/termsTemplateService.js';
@@ -523,6 +524,9 @@ export const issueTermsAgreement = async (req, res, next) => {
     });
     if (existingActiveTerm) {
       if (!existingActiveTerm.signed) {
+        await ensureFullTermsContent(existingActiveTerm).catch((err) =>
+          console.error('[issueTermsAgreement] Failed to load full terms text:', err.message)
+        );
         const resendRes = await sendTermsProposalEmail({
           to: recipientEmail,
           clientName: (clientName || existingActiveTerm.clientName || job.clientName || 'Valued Client').trim(),
