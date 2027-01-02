@@ -3,11 +3,10 @@ import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
-import { sendReportReadyEmail, buildEmailHeader, buildEmailFooter, escapeHtml } from '../../services/emailService.js';
+import { sendReportReadyEmail, buildEmailHeader, buildEmailFooter, escapeHtml, getFrontendBaseUrl } from '../../services/emailService.js';
 import { sendViaProvider } from '../../services/emailProvider.js';
 import { getAdminOperationsEmail } from '../../services/adminNotificationService.js';
 import { isUserInactiveByEmail } from '../../services/emailAutomationService.js';
-import { getFrontendBaseUrl } from '../../utils/frontendUrl.js';
 import { formatLondonDate } from '../../utils/londonTime.js';
 import { maskSurveyorJobReference } from '../../utils/dto.js';
 import {
