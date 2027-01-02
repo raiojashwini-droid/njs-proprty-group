@@ -3,8 +3,13 @@ import { prisma } from '../../config/db.js';
 import { ApiError } from '../../utils/ApiError.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
-import { sendReportReadyEmail } from '../../services/emailService.js';
+import { sendReportReadyEmail, buildEmailHeader, buildEmailFooter, escapeHtml } from '../../services/emailService.js';
+import { sendViaProvider } from '../../services/emailProvider.js';
+import { getAdminOperationsEmail } from '../../services/adminNotificationService.js';
+import { isUserInactiveByEmail } from '../../services/emailAutomationService.js';
+import { getFrontendBaseUrl } from '../../utils/frontendUrl.js';
 import { formatLondonDate } from '../../utils/londonTime.js';
+import { maskSurveyorJobReference } from '../../utils/dto.js';
 import {
   buildDocumentDownloadUrl,
   toRelativeStoragePath,
@@ -26,7 +31,6 @@ export const getPendingReportJobs = async (req, res, next) => {
       },
       select: {
         id: true,
-        reference: true,
         serviceType: true,
         propertyAddress: true,
         postcode: true,
@@ -53,6 +57,7 @@ export const getPendingReportJobs = async (req, res, next) => {
 
     const formattedJobs = jobs.map((j) => ({
       ...j,
+      reference: maskSurveyorJobReference(j.reference, j.id),
       reportDueDateYmd: j.reportDueDate ? formatLondonDate(j.reportDueDate) : null,
     }));
 
@@ -228,17 +233,88 @@ export const submitDraftReport = async (req, res, next) => {
         });
       }
 
-      await prisma.notification.create({
-        data: {
+      const twoMinsAgo = new Date(Date.now() - 2 * 60 * 1000);
+      const recentAdminNotif = await prisma.notification.findFirst({
+        where: {
           role: 'ADMIN',
-          title: `Draft Report Submitted for QA Review — ${job.reference}`,
-          desc: `Surveyor ${req.user.name} submitted a draft report for ${job.propertyAddress} (${job.clientName}) for Admin QA sign-off.`,
           type: 'report',
-          link: '/admin/reports-and-analytics',
+          title: { contains: job.reference },
+          createdAt: { gte: twoMinsAgo },
         },
-      });
+        select: { id: true },
+      }).catch(() => null);
+
+      if (!recentAdminNotif) {
+        await prisma.notification.create({
+          data: {
+            role: 'ADMIN',
+            title: `Draft Report Submitted for Review — ${job.reference}`,
+            desc: `Surveyor ${req.user.name} submitted a draft report for ${job.propertyAddress} (${job.clientName}) for Admin review.`,
+            type: 'report',
+            link: `/admin/jobs/${job.id}`,
+          },
+        });
+      }
     } catch (notifErr) {
       console.warn('[submitDraftReport] notification creation warning:', notifErr.message);
+    }
+
+    // Send Admin Email Notification when Surveyor uploads a report for review
+    try {
+      const adminEmail = await getAdminOperationsEmail();
+      const adminInactive = adminEmail ? await isUserInactiveByEmail(adminEmail) : true;
+      if (adminEmail && !adminInactive) {
+        const from = process.env.EMAIL_FROM || 'NJS Property Group <info@njspropertygroup.com>';
+        const frontendUrl = getFrontendBaseUrl().replace(/\/+$/, '');
+        const reviewUrl = `${frontendUrl}/admin/jobs/${job.id}`;
+        const versionLabel = createdVersion?.version ? `v${createdVersion.version}` : 'Draft';
+        const subject = `Survey Report Uploaded for Review — ${job.reference} (${job.propertyAddress})`;
+        const html = `
+          <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
+            ${buildEmailHeader('NJS PROPERTY GROUP — REPORT UPLOADED FOR REVIEW', `New Surveyor Submission (${versionLabel})`)}
+            <div style="padding: 24px; color: #1e293b; font-size: 14px; line-height: 1.6;">
+              <p>A surveyor has uploaded a report for Admin review:</p>
+              <table style="width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px;">
+                <tr><td style="padding: 6px 0; color: #64748b; width: 150px;"><strong>Job Reference:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.reference)}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>Property:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.propertyAddress)} (${escapeHtml(job.postcode || '')})</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>Client:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.clientName || 'Client')}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>Service:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.serviceType || 'RICS Survey')}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>Surveyor:</strong></td><td style="padding: 6px 0;">${escapeHtml(req.user?.name || 'Assigned Surveyor')}</td></tr>
+                <tr><td style="padding: 6px 0; color: #64748b;"><strong>Version:</strong></td><td style="padding: 6px 0;">${escapeHtml(versionLabel)}</td></tr>
+              </table>
+              <p style="margin-top: 18px;">
+                <a href="${escapeHtml(reviewUrl)}" style="display: inline-block; background: #0B1F4D; color: #ffffff; text-decoration: none; padding: 10px 18px; border-radius: 8px; font-weight: bold; font-size: 13px;">
+                  Open Job &amp; Review Report
+                </a>
+              </p>
+            </div>
+            ${buildEmailFooter()}
+          </div>
+        `;
+
+        const emailRes = await sendViaProvider({
+          from,
+          to: [adminEmail],
+          subject,
+          html,
+        }).catch((e) => ({ success: false, error: e.message }));
+
+        await prisma.emailLog.create({
+          data: {
+            jobId: job.id,
+            recipientEmail: String(adminEmail).toLowerCase().trim(),
+            recipientRole: 'ADMIN',
+            templateKey: 'SURVEYOR_REPORT_UPLOADED_ADMIN',
+            status: emailRes?.success ? 'SENT' : 'FAILED',
+            providerId: emailRes?.messageId || null,
+            subject,
+            htmlBody: html,
+            errorMessage: emailRes?.error || null,
+          },
+        }).catch(() => {});
+      }
+    } catch (emailErr) {
+      console.warn('[submitDraftReport] admin email notification warning:', emailErr.message);
     }
 
     return ApiResponse.success(

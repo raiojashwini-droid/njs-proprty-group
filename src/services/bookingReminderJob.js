@@ -178,7 +178,7 @@ export const runAppointmentReminderScan = async () => {
       const emailRes = await sendBookingReminderEmail({
         to: r.email,
         clientName: r.name,
-        jobRef: appt.job?.reference || '',
+        jobRef: r.role === 'SURVEYOR' ? '' : (appt.job?.reference || ''),
         propertyAddress: `${appt.job?.propertyAddress || ''} (${dateStr} ${timeStr} Europe/London)`,
         surveyType: appt.job?.serviceType || 'RICS Property Survey',
         reminderNumber: hoursUntil <= 24 ? 2 : 1,

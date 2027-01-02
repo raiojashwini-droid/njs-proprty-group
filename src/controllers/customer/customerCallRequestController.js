@@ -62,7 +62,7 @@ export const requestSurveyorCall = async (req, res, next) => {
         data: {
           userId: job.surveyorId,
           role: 'SURVEYOR',
-          title: `Client Call Request — ${job.reference}`,
+          title: `Client Call Request — ${job.propertyAddress || 'Assigned Survey'}`,
           desc: `${req.user.name} requested a call back on ${phone}.`,
           type: 'call',
           link: `/surveyor/my-jobs/${job.id}`,

@@ -735,6 +735,67 @@ export const rejectQaReport = async (req, res, next) => {
   }
 };
 
+export const deleteQaReport = async (req, res, next) => {
+  try {
+    const { id } = req.params;
+    const jobId = parseInt(id, 10);
+
+    const existing = await prisma.job.findFirst({
+      where: {
+        OR: [
+          ...(!isNaN(jobId) ? [{ id: jobId }] : []),
+          { reference: String(id) },
+        ],
+      },
+    });
+    if (!existing) {
+      throw ApiError.notFound(`Job #${id} not found`);
+    }
+
+    const job = await prisma.$transaction(async (tx) => {
+      const versions = await tx.reportVersion.findMany({
+        where: { jobId: existing.id },
+        select: { id: true, documentId: true },
+      });
+      const docIds = versions.map((v) => v.documentId).filter(Boolean);
+
+      await tx.reportVersion.deleteMany({
+        where: { jobId: existing.id },
+      });
+
+      if (docIds.length > 0) {
+        await tx.document.deleteMany({
+          where: { id: { in: docIds } },
+        });
+      }
+
+      return tx.job.update({
+        where: { id: existing.id },
+        data: {
+          stage: 'BOOKED',
+          qaApprovedAt: null,
+          qaApprovedBy: null,
+          reportGeneratedAt: null,
+          reportPdfUrl: null,
+        },
+      });
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        jobId: job.id,
+        userId: req.user.id,
+        action: 'REPORT_QA_DELETED',
+        details: `Pending QA audit report deleted by ${req.user.name || req.user.email || 'Admin'}`,
+      },
+    });
+
+    return ApiResponse.success(res, { job }, 'Report removed from QA audit');
+  } catch (error) {
+    next(error);
+  }
+};
+
 /**
  * GET /api/v1/admin/reports/due?filter=today|overdue|all
  * Admin-only: list reports due & outstanding with UK-timezone dueToday / overdue / upcoming classification.
@@ -747,8 +808,7 @@ export const getDueReports = async (req, res, next) => {
     const jobs = await prisma.job.findMany({
       where: {
         cancelled: false,
-        isHistorical: false,
-        stage: { in: ['INSPECTED', 'DRAFTING', 'QA_REVIEW'] },
+        stage: { not: 'COMPLETE' },
         reportDueDate: { not: null },
       },
       include: {

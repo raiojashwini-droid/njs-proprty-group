@@ -120,7 +120,6 @@ const buildJobVEvent = (job, frontendUrl) => {
 
   const descLines = [
     `NJS PROPERTY GROUP - RICS SURVEY DIARY`,
-    `Ref: ${job.reference || `JOB-${job.id}`}`,
     `Service: ${job.serviceType || 'RICS Property Survey'}`,
     `Client: ${job.clientName || 'Client'}`,
     `----------------------------------------`,
@@ -136,7 +135,7 @@ const buildJobVEvent = (job, frontendUrl) => {
 
   return [
     'BEGIN:VEVENT',
-    `UID:job-${job.id}-${job.reference || 'ref'}@njspropertygroup.com`,
+    `UID:job-${job.id}@njspropertygroup.com`,
     `DTSTAMP:${dtStamp}`,
     `DTSTART:${dtStart}`,
     `DTEND:${dtEnd}`,
@@ -174,7 +173,6 @@ export const getSurveyorCalendar = async (req, res, next) => {
       where,
       select: {
         id: true,
-        reference: true,
         serviceType: true,
         propertyAddress: true,
         postcode: true,
@@ -381,7 +379,7 @@ export const downloadJobIcs = async (req, res, next) => {
       'PRODID:-//NJS Property Group//RICS Surveyor Mobile Diary//EN',
       'CALSCALE:GREGORIAN',
       'METHOD:PUBLISH',
-      `X-WR-CALNAME:NJS Survey - ${job.reference || `JOB-${job.id}`}`,
+      `X-WR-CALNAME:NJS Survey - ${job.propertyAddress || 'Inspection'}`,
       'X-WR-TIMEZONE:Europe/London',
       eventIcs,
       'END:VCALENDAR',
@@ -390,7 +388,7 @@ export const downloadJobIcs = async (req, res, next) => {
     res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
     res.setHeader(
       'Content-Disposition',
-      `attachment; filename="${job.reference || `job-${job.id}`}.ics"`
+      `attachment; filename="njs-survey-${job.id}.ics"`
     );
 
     return res.send(icsContent);

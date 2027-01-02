@@ -4,6 +4,14 @@
  * so counter numbers always equal the exact filtered list row counts.
  */
 
+const PRE_BOOKING_STAGES = ['QUOTE_ACCEPTED', 'TERMS_SIGNED', 'PAID'];
+
+// Same paid + signed rule the booking endpoints enforce before a survey can be booked.
+const PAID_AND_SIGNED = {
+  invoices: { some: { status: 'PAID' } },
+  terms: { some: { signed: true } },
+};
+
 export const DASHBOARD_COUNTER_WHERE = {
   'not-viewed': {
     entity: 'lead',
@@ -32,6 +40,36 @@ export const DASHBOARD_COUNTER_WHERE = {
       appointments: { none: { status: { in: ['TO_CONFIRM', 'CONFIRMED', 'SCHEDULED'] } } },
     },
   },
+  // Paid + signed, no survey date yet. Mutually exclusive with 'booked-surveys'.
+  'pending-booking': {
+    entity: 'job',
+    where: {
+      isHistorical: false,
+      cancelled: false,
+      ...PAID_AND_SIGNED,
+      stage: { in: PRE_BOOKING_STAGES },
+      inspectionDate: null,
+      appointments: { none: { status: { in: ['TO_CONFIRM', 'CONFIRMED', 'SCHEDULED'] } } },
+    },
+  },
+  // Paid + signed + booked, until the inspection is done.
+  'booked-surveys': {
+    entity: 'job',
+    where: {
+      isHistorical: false,
+      cancelled: false,
+      ...PAID_AND_SIGNED,
+      OR: [
+        { stage: 'BOOKED' },
+        // A date set from the Job File does not move the stage to BOOKED.
+        { stage: { in: PRE_BOOKING_STAGES }, inspectionDate: { not: null } },
+        {
+          stage: { in: PRE_BOOKING_STAGES },
+          appointments: { some: { status: { in: ['CONFIRMED', 'SCHEDULED'] } } },
+        },
+      ],
+    },
+  },
   'appointments-to-confirm': {
     entity: 'job',
     where: {
@@ -43,11 +81,12 @@ export const DASHBOARD_COUNTER_WHERE = {
   'reports-to-submit': {
     entity: 'job',
     where: {
-      isHistorical: false,
       cancelled: false,
+      stage: { not: 'COMPLETE' },
       OR: [
-        { stage: { in: ['INSPECTED', 'DRAFTING'] } },
-        { reportVersions: { some: { status: 'QA_REJECTED' } }, stage: { not: 'COMPLETE' } },
+        { isHistorical: false, stage: { in: ['INSPECTED', 'DRAFTING', 'QA_REVIEW'] } },
+        { isHistorical: false, reportVersions: { some: { status: 'QA_REJECTED' } } },
+        { reportDueDate: { not: null } },
       ],
     },
   },

@@ -592,22 +592,36 @@ export const getNotifications = async (req, res, next) => {
               }),
             });
           } else if (j.reportGeneratedAt || j.reportPdfUrl) {
-            dynamicNotifs.push({
-              id: `live-job-draft-${j.id}`,
-              title: `📄 Survey Report Submitted to QA Desk`,
-              desc: `Surveyor draft uploaded for ${j.propertyAddress} (${j.reference}). Ready for QA review.`,
-              time: timeStr,
-              createdAt: timestamp,
-              read: false,
-              type: 'report',
-              link: buildClientFileLink({
-                email: j.clientEmail,
-                leadId: j.leadId,
-                jobId: j.id,
-                tab: 'docs',
-                fallback: '/admin/reports',
-              }),
+            const refLower = String(j.reference || '').toLowerCase();
+            const addrLower = String(j.propertyAddress || '').toLowerCase();
+            const alreadyNotified = formatted.some((f) => {
+              const t = String(f.title || '').toLowerCase();
+              const d = String(f.desc || '').toLowerCase();
+              const isDraftTitle =
+                t.includes('draft report') ||
+                t.includes('submitted for qa') ||
+                t.includes('submitted for review') ||
+                t.includes('submitted to qa');
+              return isDraftTitle && ((refLower && (t.includes(refLower) || d.includes(refLower))) || (addrLower && d.includes(addrLower)));
             });
+            if (!alreadyNotified) {
+              dynamicNotifs.push({
+                id: `live-job-draft-${j.id}`,
+                title: `📄 Survey Report Submitted for Review`,
+                desc: `Surveyor draft uploaded for ${j.propertyAddress} (${j.reference}). Ready for review.`,
+                time: timeStr,
+                createdAt: timestamp,
+                read: false,
+                type: 'report',
+                link: buildClientFileLink({
+                  email: j.clientEmail,
+                  leadId: j.leadId,
+                  jobId: j.id,
+                  tab: 'docs',
+                  fallback: '/admin/reports',
+                }),
+              });
+            }
           } else if (j.inspectionDate) {
             dynamicNotifs.push({
               id: `live-job-insp-${j.id}`,
@@ -663,7 +677,7 @@ export const getNotifications = async (req, res, next) => {
             dynamicNotifs.push({
               id: `live-job-qa-${j.id}`,
               title: `✅ Report QA Approved & Dispatched`,
-              desc: `Your survey report for ${j.propertyAddress} (${j.reference}) has passed QA audit and was delivered to client.`,
+              desc: `Your survey report for ${j.propertyAddress} (${j.reference}) has passed QA review and was delivered to client.`,
               time: timeStr,
               createdAt: timestamp,
               read: false,

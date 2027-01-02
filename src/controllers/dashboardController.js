@@ -115,9 +115,9 @@ export const getDashboardSummary = async (req, res, next) => {
 
     const [
       quotesToSubmit,
-      termsToSend,
-      appointmentsToBook,
+      pendingBooking,
       appointmentsToConfirm,
+      bookedSurveys,
       reportsToSubmit,
       quotesCount,
       jobsCount,
@@ -126,9 +126,9 @@ export const getDashboardSummary = async (req, res, next) => {
       companiesCount,
     ] = await Promise.all([
       prisma.lead.count({ where: DASHBOARD_COUNTER_WHERE['quotes-to-submit'].where }),
-      prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['terms-to-send'].where }),
-      prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-book'].where }),
+      prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['pending-booking'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['appointments-to-confirm'].where }),
+      prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['booked-surveys'].where }),
       prisma.job.count({ where: DASHBOARD_COUNTER_WHERE['reports-to-submit'].where }),
       prisma.lead.count(),
       prisma.job.count({ where: { cancelled: false, stage: { notIn: ['ENQUIRY', 'QUOTE_ISSUED'] } } }),
@@ -148,18 +148,11 @@ export const getDashboardSummary = async (req, res, next) => {
           route: '/admin/leads?filter=quotes-to-submit',
         },
         {
-          id: 'terms-to-send',
-          label: 'Terms to send',
-          count: termsToSend,
-          color: 'indigo',
-          route: '/admin/jobs?filter=terms-to-send',
-        },
-        {
-          id: 'appointments-to-book',
-          label: 'Appointments to book',
-          count: appointmentsToBook,
+          id: 'pending-booking',
+          label: 'Pending Booking',
+          count: pendingBooking,
           color: 'sky',
-          route: '/admin/jobs?filter=appointments-to-book',
+          route: '/admin/jobs?filter=pending-booking',
         },
         {
           id: 'appointments-to-confirm',
@@ -167,6 +160,13 @@ export const getDashboardSummary = async (req, res, next) => {
           count: appointmentsToConfirm,
           color: 'violet',
           route: '/admin/jobs?filter=appointments-to-confirm',
+        },
+        {
+          id: 'booked-surveys',
+          label: 'Booked Surveys',
+          count: bookedSurveys,
+          color: 'emerald',
+          route: '/admin/jobs?filter=booked-surveys',
         },
         {
           id: 'reports-to-submit',

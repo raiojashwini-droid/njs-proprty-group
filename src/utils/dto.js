@@ -42,7 +42,6 @@ export const CUSTOMER_JOB_SELECT = {
 
 export const SURVEYOR_JOB_SELECT = {
   id: true,
-  reference: true,
   stage: true,
   surveyorId: true,
   serviceType: true,
@@ -221,11 +220,19 @@ export const toCustomerJobDTO = (job) => {
   return dto;
 };
 
+export const maskSurveyorJobReference = (ref, id) => {
+  const raw = String(ref || '').trim();
+  if (!raw) return id ? `JOB-${id}` : 'JOB';
+  const cleaned = raw
+    .replace(/^SB-/i, 'JOB-')
+    .replace(/^JOB-(?:LSD|SB|WEB|WEBSITE|DIRECT|REFERRAL|PARTNER|PARTNER_AGENCY|GOOGLE|GOOGLE_ADS|EXPERT_WITNESS)-/i, 'JOB-');
+  return cleaned || (id ? `JOB-${id}` : 'JOB');
+};
+
 export const toSurveyorJobDTO = (job) => {
   if (!job) return null;
   const dto = {
     id: job.id,
-    reference: job.reference,
     stage: job.stage,
     surveyorId: job.surveyorId ?? null,
     surveyor: job.surveyor ? { id: job.surveyor.id ?? null, name: job.surveyor.name } : null,

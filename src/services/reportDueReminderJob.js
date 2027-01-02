@@ -134,7 +134,7 @@ export async function runReportDueReminderScan({ force = false } = {}) {
           userId: job.surveyorId,
           role: 'SURVEYOR',
           type: 'report_due',
-          title: { contains: job.reference },
+          desc: { contains: job.propertyAddress },
           createdAt: { gte: startUtc, lt: endUtc },
         },
         select: { id: true },
@@ -145,7 +145,7 @@ export async function runReportDueReminderScan({ force = false } = {}) {
           data: {
             userId: job.surveyorId,
             role: 'SURVEYOR',
-            title: `Report Due Today — ${job.reference}`,
+            title: `Report Due Today — ${job.propertyAddress}`,
             desc: `Your survey report for ${job.propertyAddress} (${job.postcode}) is due today (${dueDisplay}). Please upload it in the portal.`,
             type: 'report_due',
             link: '/surveyor/upload-reports',
@@ -160,7 +160,7 @@ export async function runReportDueReminderScan({ force = false } = {}) {
         const survDedupeKey = `REPORT_DUE_SURVEYOR_${job.id}_${todayStr}`;
         const existingSurvLog = await prisma.emailLog.findUnique({ where: { dedupeKey: survDedupeKey } }).catch(() => null);
         if (!existingSurvLog) {
-          const survSubject = `Reminder: Survey Report Due Today — ${job.reference} (${job.propertyAddress})`;
+          const survSubject = `Reminder: Survey Report Due Today — ${job.propertyAddress}`;
           const survHtml = `
             <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden;">
               ${buildEmailHeader('NJS PROPERTY GROUP — SURVEYOR REPORT REMINDER', `Report Due Today (${dueDisplay})`)}
@@ -168,8 +168,8 @@ export async function runReportDueReminderScan({ force = false } = {}) {
                 <p>Dear ${escapeHtml(surveyorName)},</p>
                 <p>This is an automated reminder that your survey report for the instruction below is <strong>due today (${escapeHtml(dueDisplay)})</strong>:</p>
                 <table style="width: 100%; border-collapse: collapse; margin: 14px 0; font-size: 13px;">
-                  <tr><td style="padding: 6px 0; color: #64748b; width: 150px;"><strong>Job Reference:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.reference)}</td></tr>
-                  <tr><td style="padding: 6px 0; color: #64748b;"><strong>Property:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.propertyAddress)} (${escapeHtml(job.postcode)})</td></tr>
+                  <tr><td style="padding: 6px 0; color: #64748b; width: 150px;"><strong>Property:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.propertyAddress)} (${escapeHtml(job.postcode)})</td></tr>
+                  <tr><td style="padding: 6px 0; color: #64748b;"><strong>Client:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.clientName || 'Client')}</td></tr>
                   <tr><td style="padding: 6px 0; color: #64748b;"><strong>Current Stage:</strong></td><td style="padding: 6px 0;">${escapeHtml(job.stage)}</td></tr>
                   <tr><td style="padding: 6px 0; color: #64748b;"><strong>Report Due Date:</strong></td><td style="padding: 6px 0;"><strong>${escapeHtml(dueDisplay)}</strong></td></tr>
                 </table>

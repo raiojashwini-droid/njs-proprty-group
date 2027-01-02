@@ -6,6 +6,7 @@ import {
   approveQaReport,
   releaseQaReport,
   rejectQaReport,
+  deleteQaReport,
   uploadReportUrl,
   uploadAndSendReport,
 } from '../controllers/reportsAndAnalyticsController.js';
@@ -46,6 +47,7 @@ router.post('/review-invitations/run', triggerReviewInvitationScan);
 router.patch('/:id/qa-approve', approveQaReport);
 router.post('/:id/release', releaseQaReport);
 router.patch('/:id/qa-reject', rejectQaReport);
+router.delete('/:id/qa-report', deleteQaReport);
 router.post('/:id/upload', uploadReportUrl);
 router.post('/:id/upload-and-send', uploadReport.single('file'), uploadAndSendReport);
 

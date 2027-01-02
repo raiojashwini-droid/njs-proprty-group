@@ -1,6 +1,7 @@
 import { prisma } from '../../config/db.js';
 import { ApiResponse } from '../../utils/ApiResponse.js';
 import { formatLondonDate } from '../../utils/londonTime.js';
+import { maskSurveyorJobReference } from '../../utils/dto.js';
 
 /**
  * Surveyor Menu 1: Dashboard (/surveyor/dashboard)
@@ -53,7 +54,6 @@ export const getSurveyorDashboard = async (req, res, next) => {
       },
       select: {
         id: true,
-        reference: true,
         serviceType: true,
         propertyAddress: true,
         postcode: true,
@@ -80,6 +80,7 @@ export const getSurveyorDashboard = async (req, res, next) => {
 
     const formattedUpcoming = upcomingInspections.map((j) => ({
       ...j,
+      reference: maskSurveyorJobReference(j.reference, j.id),
       reportDueDateYmd: j.reportDueDate ? formatLondonDate(j.reportDueDate) : null,
     }));
 

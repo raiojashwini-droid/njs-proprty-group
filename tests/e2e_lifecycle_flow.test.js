@@ -57,4 +57,18 @@ describe('End-to-End Lifecycle Stage 1 -> Stage 6 & Dashboard Parity', () => {
       stage: { in: ['QUOTE_ACCEPTED', 'PAID'] },
     });
   });
+
+  it('requires paid and signed for both pending-booking and booked-surveys', () => {
+    for (const id of ['pending-booking', 'booked-surveys']) {
+      expect(DASHBOARD_COUNTER_WHERE[id].entity).toBe('job');
+      expect(DASHBOARD_COUNTER_WHERE[id].where).toMatchObject({
+        isHistorical: false,
+        cancelled: false,
+        invoices: { some: { status: 'PAID' } },
+        terms: { some: { signed: true } },
+      });
+    }
+    expect(DASHBOARD_COUNTER_WHERE['pending-booking'].where.inspectionDate).toBeNull();
+    expect(DASHBOARD_COUNTER_WHERE['booked-surveys'].where.OR).toContainEqual({ stage: 'BOOKED' });
+  });
 });

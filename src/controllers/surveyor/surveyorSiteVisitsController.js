@@ -4,6 +4,7 @@ import { ApiResponse } from '../../utils/ApiResponse.js';
 import { isValidTransition, ALLOWED_TRANSITIONS } from '../../utils/jobStages.js';
 import { sendPostInspectionUpdateEmail } from '../../services/emailService.js';
 import { formatLondonDate } from '../../utils/londonTime.js';
+import { maskSurveyorJobReference } from '../../utils/dto.js';
 
 /**
  * Surveyor Menu 4: Site Visits (/surveyor/site-visits)
@@ -20,7 +21,6 @@ export const getSiteVisits = async (req, res, next) => {
       },
       select: {
         id: true,
-        reference: true,
         serviceType: true,
         propertyAddress: true,
         postcode: true,
@@ -46,6 +46,7 @@ export const getSiteVisits = async (req, res, next) => {
 
     const formattedVisits = visits.map((v) => ({
       ...v,
+      reference: maskSurveyorJobReference(v.reference, v.id),
       reportDueDateYmd: v.reportDueDate ? formatLondonDate(v.reportDueDate) : null,
     }));
 

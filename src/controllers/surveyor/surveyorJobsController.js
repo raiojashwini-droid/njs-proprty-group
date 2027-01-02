@@ -16,7 +16,6 @@ export const getSurveyorJobs = async (req, res, next) => {
     if (stage) where.stage = stage.toUpperCase();
     if (search) {
       where.OR = [
-        { reference: { contains: search } },
         { propertyAddress: { contains: search } },
         { postcode: { contains: search } },
         { clientName: { contains: search } },
